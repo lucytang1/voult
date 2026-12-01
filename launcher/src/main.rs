@@ -568,8 +568,10 @@ impl Launcher {
         // Menu-bar icon from the bundled asset. Embedded at compile time via
         // `include_bytes!` so it works both in dev (`cargo run`) and in the
         // bundled Voult.app (no runtime asset path to resolve).
-        // `with_icon_as_template(true)` lets macOS tint the solid-black glyph
-        // for light/dark menu bars, like a standard template image.
+        // `with_icon_as_template(true)` lets macOS tint the glyph for light and
+        // dark menu bars, like a standard template image. It is a no-op
+        // elsewhere; on Linux the icon is recoloured at load (see
+        // `load_tray_icon`) because that platform never tints.
         let mut builder = TrayIconBuilder::new()
             .with_tooltip("Voult server")
             .with_menu(Box::new(menu));
@@ -589,9 +591,15 @@ impl Launcher {
     }
 
     /// Decode `assets/voult.png` into a tray `Icon`.
+    ///
+    /// The PNG is generated from `assets/voult-tray.svg` by
+    /// `scripts/build-tray-icon.sh`, which also enforces the template-image
+    /// contract (black fill, transparent keyhole).
     fn load_tray_icon() -> Option<Icon> {
         const ICON_BYTES: &[u8] = include_bytes!("../assets/voult.png");
-        let image = image::load_from_memory(ICON_BYTES)
+        // `mut` is only needed on Linux, where the glyph is recoloured below.
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let mut image = image::load_from_memory(ICON_BYTES)
             .inspect_err(|error| {
                 TRAY_LOG.warn(
                     format_args!("Could not decode tray icon: {error}"),
@@ -600,6 +608,22 @@ impl Launcher {
             })
             .ok()?
             .into_rgba8();
+
+        // Template images are a macOS concept: the system ignores the RGB
+        // channels and paints the alpha mask in the menu-bar foreground colour,
+        // so the asset can ship as pure black. Linux panels draw the bitmap
+        // verbatim and the default GNOME/KDE/XFCE panel is dark, so shipping
+        // black there means shipping an invisible icon. Recolour to white at
+        // load time instead of keeping a second asset in sync by hand.
+        #[cfg(not(target_os = "macos"))]
+        for pixel in image.pixels_mut() {
+            if pixel[3] > 0 {
+                pixel[0] = 255;
+                pixel[1] = 255;
+                pixel[2] = 255;
+            }
+        }
+
         let (width, height) = image.dimensions();
         Icon::from_rgba(image.into_raw(), width, height)
             .inspect_err(|error| {
@@ -831,6 +855,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             format!("GTK initialization failed: {error}"),
         )));
     }
+
+    // libayatana derives the StatusNotifierItem title from the process name, so
+    // without this a panel hovering the icon would read "launcher". macOS gets
+    // its label from `with_tooltip("Voult server")` instead.
+    gtk::glib::set_prgname(Some("voult-launcher"));
+    gtk::glib::set_application_name("Voult");
 
     let launcher = Rc::new(RefCell::new(Launcher::new()));
     if !launcher.borrow_mut().initialize() {

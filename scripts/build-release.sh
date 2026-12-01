@@ -62,6 +62,11 @@ fi
 echo "Server binary: $SERVER_BIN ($(file -b "$SERVER_BIN" | head -c 120))"
 
 # --- 3. Launcher build (arm64) ---
+echo "--- Checking tray icon asset ---"
+# Fails when the keyhole was painted over or a background rectangle crept in;
+# either one collapses the template image into a solid blob in the menu bar.
+node "$ROOT/scripts/check-tray-icon.mjs"
+
 echo "--- Building launcher (release, aarch64-apple-darwin) ---"
 pushd "$ROOT/launcher" > /dev/null
 cargo build --release --target aarch64-apple-darwin
