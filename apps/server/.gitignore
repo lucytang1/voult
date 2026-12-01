@@ -1,3 +1,7 @@
 /target
 voult.db
 .env
+db.key
+db.key.new
+db.key.tmp
+*.rekey-tmp

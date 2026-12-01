@@ -41,7 +41,7 @@ High-level flow: master password → PBKDF2 → HKDF(auth) = verifier (sent) + H
 |---|---|
 | Client | Expo SDK 55, React 19, React Native 0.83, expo-router, Zustand 5, TanStack Query 5, Axios, NativeWind 5 (Tailwind v4), lucide-react, sqlite-wasm (OPFS) |
 | Server | Rust `pass-manager` crate, Actix-Web 4, SeaORM 2 (SQLite), cookie session store, CORS |
-| Storage | SQLite (server) + SQLite WASM OPFS + IndexedDB (client) |
+| Storage | SQLite, SQLCipher-encrypted at rest (server) + SQLite WASM OPFS + IndexedDB (client) |
 | Build | patch-package, Tailwind PostCSS, SeaORM migration |
 
 ---
@@ -109,6 +109,7 @@ All env vars are optional with per-install defaults. Loaded from the current dir
 | `VOULT_ENV` | `production` | `development` → DB in `apps/server/voult.db`; `production` → `~/Library/Application Support/Voult/voult.db` |
 | `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (case-insensitive; `info` aliases `log`). Controls all server and launcher logging, including Actix, SeaORM/SQLx, and other `log`-facade records through the global backend. `RUST_LOG` is ignored. |
 | `DATABASE_URL` | `sqlite://…?mode=rwc` per `VOULT_ENV` | SQLite connection string |
+| `DATABASE_KEY` | per-install `db.key` (0600) beside the database | Exactly 64 hex chars. SQLCipher raw key for the server database; when unset the server generates `db.key` on first start. |
 | `SESSION_COOKIE_KEY` | per-install `~/Library/Application Support/Voult/session.key` (0600, 64B base64) | Must be ≥64 chars if provided, else ignored with warning |
 | `STATIC_DIR` | probe `Resources/dist` (Voult.app) then `../client/dist` | Override for custom bundle location |
 | `CORS_ORIGINS` | `http://localhost:8081,http://127.0.0.1:8081` | Comma-separated, credentials enabled |
@@ -117,6 +118,8 @@ All env vars are optional with per-install defaults. Loaded from the current dir
 | `SESSION_COOKIE_SAME_SITE` | `lax` | `strict` / `lax` / `none` |
 | `SESSION_TTL_SECONDS` | `604800` (7d idle) | Persistent session TTL |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Enable Drive sync; also need `GOOGLE_OAUTH_REDIRECT_URI` |
+
+**Server database at rest.** `voult.db` is SQLCipher-encrypted (AES-256-CBC + HMAC-SHA512, page-level). The key is a random 256-bit secret in a 0600 `db.key` beside the file, or `DATABASE_KEY` when an operator manages it. A database created by an earlier build is **refused, not converted** — delete it before starting this build (see `plans/server-database-encryption.md`). Back up `voult.db` and `db.key` together: one without the other is useless. `pass-manager --db-status` prints the cipher and SQLite versions plus the key source (never the key); `pass-manager --rekey-db` rotates the key.
 
 See `.env.example` for a copy-paste template.
 

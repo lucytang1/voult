@@ -23,6 +23,24 @@ authenticated session. Updates use ciphertext-only version compare-and-swap.
 bindings, and Drive operations are likewise scoped to the authenticated
 `vault_id`; provider account/email values are metadata only.
 
+## Database at rest
+
+`voult.db` is SQLCipher-encrypted (AES-256-CBC + HMAC-SHA512, page-level). The
+key is a random 256-bit per-install secret in a 0600 `db.key` beside the file,
+overridable with `DATABASE_KEY` (64 hex chars). `db::prepare` inspects the first
+16 bytes before opening anything: missing → create a key and the database,
+encrypted → load the key and probe the schema, plaintext → refuse. There is no
+conversion path by design: this build runs on an empty slate, and a pre-change
+database must be deleted by the operator.
+
+The keyed pool disables SQLx statement logging (`sqlx_logging(false)`) because
+SQLx logs the full `PRAGMA key` statement. `cipher_memory_security` and
+`temp_store=MEMORY` are set on every pooled connection. Rotation is
+`pass-manager --rekey-db` (export under a new key, verify, atomic swap, promote
+`db.key.new`); `--db-status` prints the cipher/SQLite versions and key source
+without any key material. The data directory is 0700; the database, key files
+and `session.key` are 0600.
+
 ## Response headers
 
 `src/security_headers.rs` is the single policy source. It is applied as the
