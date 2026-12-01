@@ -1,5 +1,11 @@
 # Running Migrator CLI
 
+> **Encrypted databases (2026-12-01).** The server database is SQLCipher-encrypted
+> and the migration CLI connects through `DATABASE_URL` without a key, so `up` /
+> `down` / `status` fail with "file is not a database" against an encrypted file.
+> The server applies migrations on startup (`Migrator::up`); use it for normal
+> operation. `generate` does not connect and still works.
+
 - Generate a new migration file
     ```sh
     cargo run -- generate MIGRATION_NAME

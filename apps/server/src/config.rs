@@ -14,6 +14,7 @@
  * | `VOULT_ENV` | Optional | `development` / `production` | `production` | Controls dev vs prod branching (DB path, etc.). Case-insensitive. Panics on any other value. |
  * | `VOULT_LOG_LEVEL` | Optional | `debug` / `log` / `warn` / `error` (`info` aliases `log`) | `log` | Read by `crates/logger`, not by this module. Controls all server and launcher logging, including `log`-facade records from Actix, SeaORM/SQLx, and other dependencies. `RUST_LOG` is ignored. |
  * | `DATABASE_URL` | Optional | valid `sqlite://` URL | dev: `sqlite://voult.db?mode=rwc` (normalized to absolute), prod: `~/Library/Application Support/Voult/voult.db` | Panics if set but empty. |
+ * | `DATABASE_KEY` | Optional | exactly 64 hex characters | per-install `db.key` (0600) beside the database | Encryption key for the SQLCipher database. Panics on invalid format. Used as SQLCipher raw-key material; no KDF is run. |
  * | `SESSION_COOKIE_KEY` | Optional | `>=64` chars | per-install `session.key` (0600) | Panics if set but <64. |
  * | `STATIC_DIR` | Optional | path | bundle probe / `../client/dist` | — |
  * | `CORS_ORIGINS` | Optional | comma-separated | `http://localhost:8081,http://127.0.0.1:8081` | — |
@@ -24,11 +25,13 @@
 
 use std::{
     env, fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
 pub const ENV_VOULT_ENV: &str = "VOULT_ENV";
 pub const ENV_DATABASE_URL: &str = "DATABASE_URL";
+pub const ENV_DATABASE_KEY: &str = "DATABASE_KEY";
 pub const ENV_SESSION_COOKIE_KEY: &str = "SESSION_COOKIE_KEY";
 pub const ENV_STATIC_DIR: &str = "STATIC_DIR";
 pub const ENV_CORS_ORIGINS: &str = "CORS_ORIGINS";
@@ -161,6 +164,52 @@ pub fn voult_data_dir() -> PathBuf {
         dir.join("Voult")
     } else {
         PathBuf::from("voult_data")
+    }
+}
+
+/// Creates the Voult data directory and restricts it to the owner (0700).
+///
+/// Called before any secret is written (`db.key`, `session.key`), so a new
+/// install never has a world-readable directory even for a moment.
+pub fn ensure_private_data_dir() {
+    let dir = voult_data_dir();
+    if let Err(error) = fs::create_dir_all(&dir) {
+        CONFIG_LOG.warn(
+            format_args!(
+                "Could not create Voult data directory {}: {error}",
+                dir.display()
+            ),
+            logger::Metadata::new(),
+        );
+        return;
+    }
+    if let Err(error) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+        CONFIG_LOG.warn(
+            format_args!(
+                "Could not restrict Voult data directory {} to 0700: {error}",
+                dir.display()
+            ),
+            logger::Metadata::new(),
+        );
+    }
+    // Existing installs predate the directory policy; tighten the files this
+    // module knows are secrets.
+    for name in ["session.key", ".env"] {
+        ensure_private_file(&dir.join(name));
+    }
+}
+
+/// Restricts an existing file to the owner (0600). No-op when the file is
+/// absent; creation paths set the mode themselves.
+pub fn ensure_private_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+        CONFIG_LOG.warn(
+            format_args!("Could not restrict {} to 0600: {error}", path.display()),
+            logger::Metadata::new(),
+        );
     }
 }
 

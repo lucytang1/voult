@@ -32,6 +32,19 @@ sha2 = "0.10"
 hmac = "0.12"
 migration = { path = "migration" }
 
+# SQLCipher at rest. `bundled-sqlcipher` implies `bundled`, so Cargo unifies it
+# with sqlx-sqlite's `libsqlite3-sys/bundled` and the server links an encrypted
+# SQLite without any system library (Apple targets use CommonCrypto; other Unix
+# targets link the system libcrypto). The version MUST match the one
+# `sqlx-sqlite 0.8.x` depends on: two `libsqlite3-sys` versions would both set
+# `links = "sqlite3"` and fail the build. Check with
+# `cargo tree -i libsqlite3-sys` when bumping sqlx.
+libsqlite3-sys = { version = "0.30.1", features = ["bundled-sqlcipher"] }
+# Direct edge for the few things SeaORM's API cannot express: ATTACH ... KEY /
+# sqlcipher_export for key rotation, and the fail-fast schema probe. Same
+# version as SeaORM's transitive sqlx, so this adds no new crate code.
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
+
 # TLS backend is target-specific on purpose:
 # - Linux builds with rustls, so they never need OpenSSL headers/pkg-config
 #   (native-tls resolves to OpenSSL there) or libssl at runtime.
@@ -43,3 +56,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "multipart"] }
+
+[dev-dependencies]
+# Capture `log` records in the database-key leak regression test. Already in the
+# tree transitively via the logger backend; this only adds a direct test edge.
+log = "0.4"
