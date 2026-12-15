@@ -5,8 +5,8 @@ mod endpoints;
 mod entity;
 mod error;
 mod id_codec;
-mod security_headers;
 mod kdf;
+mod security_headers;
 mod session_auth;
 mod static_site;
 
@@ -159,6 +159,46 @@ fn resolve_session_cookie_key() -> String {
     key
 }
 
+/// One-shot maintenance commands. No `clap`: a single positional flag keeps the
+/// dependency surface (and the launcher's contract) unchanged.
+enum Command {
+    Run,
+    DbStatus,
+    RekeyDb,
+}
+
+fn command() -> Command {
+    let mut args = env::args().skip(1);
+    let first = args.next();
+    if args.next().is_some() {
+        eprintln!("unexpected extra argument\nusage: pass-manager [--db-status|--rekey-db]");
+        std::process::exit(2);
+    }
+    match first.as_deref() {
+        None => Command::Run,
+        Some("--db-status") => Command::DbStatus,
+        Some("--rekey-db") => Command::RekeyDb,
+        Some("-h" | "--help") => {
+            println!(
+                "usage: pass-manager [--db-status|--rekey-db]\n\n  --db-status  print database state, cipher/SQLite versions and key source\n  --rekey-db   rotate the database key (server must be stopped)"
+            );
+            std::process::exit(0);
+        }
+        Some(other) => {
+            eprintln!("unknown argument: {other}\nusage: pass-manager [--db-status|--rekey-db]");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Logs a startup failure through the shared logger (never with key material)
+/// and exits non-zero, so the launcher reports `Crashed` rather than serving a
+/// half-initialized process.
+fn fatal(error: impl std::fmt::Display) -> ! {
+    SERVER_LOG.error(format_args!("{error}"), logger::Metadata::new());
+    std::process::exit(1);
+}
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     config::load_dotenv();
@@ -168,6 +208,7 @@ async fn main() -> std::io::Result<()> {
     let log_filter = logger::init();
 
     let env = Environment::from_env();
+    let command = command();
     SERVER_LOG.log(
         format_args!(
             "VOULT_LOG_LEVEL={} VOULT_ENV={} (is_dev: {})",
@@ -179,11 +220,48 @@ async fn main() -> std::io::Result<()> {
         logger::metadata! { "dev" => env.is_dev() },
     );
 
+    // Before `database_url()` creates it and before any secret is written.
+    config::ensure_private_data_dir();
+
     let database_url = config::database_url(env);
     CONFIG_LOG.log(
         format_args!("DATABASE_URL resolved to {}", database_url),
         logger::Metadata::new(),
     );
+
+    match command {
+        Command::DbStatus => {
+            db::print_status(&database_url)
+                .await
+                .unwrap_or_else(|error| fatal(error));
+            return Ok(());
+        }
+        Command::RekeyDb => {
+            db::rekey(&database_url)
+                .await
+                .unwrap_or_else(|error| fatal(error));
+            return Ok(());
+        }
+        Command::Run => {}
+    }
+
+    // One Voult process per database file: the lock is held for the server's
+    // lifetime so `--rekey-db` and a second server refuse instead of racing.
+    let _db_lock = db::acquire_lock(&database_url).unwrap_or_else(|error| fatal(error));
+    // A temp file from a crashed rotation is only stale once we hold the lock.
+    db::cleanup_stale_rotation_temp(&database_url);
+
+    // Resolve the key and refuse a plaintext database before any other local
+    // secret is created. This is also where an interrupted rotation is healed.
+    let prepared = db::prepare(&database_url)
+        .await
+        .unwrap_or_else(|error| fatal(error));
+    if prepared.key.is_none() {
+        CONFIG_LOG.warn(
+            "database is in-memory (sqlite::memory:) and is not encrypted at rest",
+            logger::Metadata::new(),
+        );
+    }
 
     // Session cookie signing/encryption secret. Must be at least 64 bytes for
     // the cookie-session backend. Never share or commit it.
@@ -212,7 +290,9 @@ async fn main() -> std::io::Result<()> {
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(7 * 24 * 60 * 60);
 
-    let db = db::establish_connection(&database_url).await;
+    let db = db::establish_connection(&database_url, prepared.key.as_ref())
+        .await
+        .unwrap_or_else(|error| fatal(error));
 
     Migrator::up(&db, None)
         .await
