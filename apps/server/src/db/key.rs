@@ -143,6 +143,11 @@ pub enum KeyError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// Another process won the `create_new` race but has not finished writing
+    /// the key yet.
+    Initializing {
+        path: PathBuf,
+    },
 }
 
 impl fmt::Display for KeyError {
@@ -157,6 +162,11 @@ impl fmt::Display for KeyError {
             Self::Io { path, source } => {
                 write!(f, "database key file {}: {source}", path.display())
             }
+            Self::Initializing { path } => write!(
+                f,
+                "another Voult process is still writing the database key at {}; retry",
+                path.display()
+            ),
         }
     }
 }
@@ -212,23 +222,49 @@ pub fn read_file(path: &Path) -> Result<DbKey, KeyError> {
     })
 }
 
-/// Creates `path` with a fresh key, 0600, atomically failing if it exists.
+/// Creates `path` with a fresh key, 0600, or reads the key a concurrent
+/// creator won the race with.
 ///
-/// Key creation is the only race between two server starts before the port
-/// bind. `create_new` makes the loser read the winner's key instead of
-/// overwriting it; a half-written file is rejected by the normal validation.
+/// Two starts (or a start and a rotation) must never both generate keys: the
+/// loser must adopt the winner's key, not overwrite it. `create_new` makes the
+/// win atomic; on `AlreadyExists` we re-read, retrying briefly because the
+/// winner may still be writing the file. A partial file is never left behind
+/// by a failed write.
 pub fn create_file(path: &Path) -> Result<DbKey, KeyError> {
     let key = DbKey::generate();
-    let mut file = OpenOptions::new()
+    let mut file = match OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(|source| KeyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    write_hex(&mut file, &key, path)?;
+    {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            let mut last_error = None;
+            for _ in 0..10 {
+                match read_file(path) {
+                    Ok(existing) => return Ok(existing),
+                    Err(error) => last_error = Some(error),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            return Err(last_error.unwrap_or(KeyError::Initializing {
+                path: path.to_path_buf(),
+            }));
+        }
+        Err(source) => {
+            return Err(KeyError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if let Err(error) = write_hex(&mut file, &key, path) {
+        // A truncated key would make the next start refuse to open an otherwise
+        // valid install, and no database has been created under it yet.
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     Ok(key)
 }
 
@@ -341,5 +377,22 @@ mod tests {
             DbKey::from_hex(&key.to_hex()).unwrap().pragma_value(),
             key.pragma_value()
         );
+    }
+
+    #[test]
+    fn create_file_adopts_an_existing_key_instead_of_overwriting_it() {
+        let dir = std::env::temp_dir().join(format!("voult-key-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.key");
+
+        let first = create_file(&path).unwrap();
+        let second = create_file(&path).unwrap();
+        assert_eq!(first.to_hex(), second.to_hex());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }

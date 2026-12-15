@@ -168,10 +168,22 @@ enum Command {
 }
 
 fn command() -> Command {
-    match env::args().nth(1).as_deref() {
+    let mut args = env::args().skip(1);
+    let first = args.next();
+    if args.next().is_some() {
+        eprintln!("unexpected extra argument\nusage: pass-manager [--db-status|--rekey-db]");
+        std::process::exit(2);
+    }
+    match first.as_deref() {
         None => Command::Run,
         Some("--db-status") => Command::DbStatus,
         Some("--rekey-db") => Command::RekeyDb,
+        Some("-h" | "--help") => {
+            println!(
+                "usage: pass-manager [--db-status|--rekey-db]\n\n  --db-status  print database state, cipher/SQLite versions and key source\n  --rekey-db   rotate the database key (server must be stopped)"
+            );
+            std::process::exit(0);
+        }
         Some(other) => {
             eprintln!("unknown argument: {other}\nusage: pass-manager [--db-status|--rekey-db]");
             std::process::exit(2);
@@ -233,11 +245,23 @@ async fn main() -> std::io::Result<()> {
         Command::Run => {}
     }
 
+    // One Voult process per database file: the lock is held for the server's
+    // lifetime so `--rekey-db` and a second server refuse instead of racing.
+    let _db_lock = db::acquire_lock(&database_url).unwrap_or_else(|error| fatal(error));
+    // A temp file from a crashed rotation is only stale once we hold the lock.
+    db::cleanup_stale_rotation_temp(&database_url);
+
     // Resolve the key and refuse a plaintext database before any other local
     // secret is created. This is also where an interrupted rotation is healed.
     let prepared = db::prepare(&database_url)
         .await
         .unwrap_or_else(|error| fatal(error));
+    if prepared.key.is_none() {
+        CONFIG_LOG.warn(
+            "database is in-memory (sqlite::memory:) and is not encrypted at rest",
+            logger::Metadata::new(),
+        );
+    }
 
     // Session cookie signing/encryption secret. Must be at least 64 bytes for
     // the cookie-session backend. Never share or commit it.

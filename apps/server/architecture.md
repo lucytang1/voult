@@ -38,8 +38,10 @@ SQLx logs the full `PRAGMA key` statement. `cipher_memory_security` and
 `temp_store=MEMORY` are set on every pooled connection. Rotation is
 `pass-manager --rekey-db` (export under a new key, verify, atomic swap, promote
 `db.key.new`); `--db-status` prints the cipher/SQLite versions and key source
-without any key material. The data directory is 0700; the database, key files
-and `session.key` are 0600.
+without any key material and is read-only. The server holds an exclusive
+`<db>.lock` for its lifetime: a second server or `--rekey-db` refuses rather
+than racing it. The data directory is 0700; the database, key files and
+`session.key` are 0600.
 
 ## Response headers
 

@@ -5,3 +5,4 @@ db.key
 db.key.new
 db.key.tmp
 *.rekey-tmp
+*.db.lock

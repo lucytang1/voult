@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement};
 use sqlx::Connection as _;
 
+use crate::config;
+
 pub use file::DbFileState;
 pub use key::{DbKey, KeySource};
 
@@ -57,6 +59,10 @@ pub enum DbInitError {
     },
     /// A key was found, but it does not open this database.
     KeyMismatch {
+        db: PathBuf,
+    },
+    /// Another Voult process holds the exclusive database lock.
+    DatabaseInUse {
         db: PathBuf,
     },
     /// The key material itself is malformed or unreadable.
@@ -94,8 +100,14 @@ impl fmt::Display for DbInitError {
             ),
             Self::KeyMismatch { db } => write!(
                 f,
-                "database at {} is encrypted but the supplied key does not open it; restore the \
-                 right key or delete the database",
+                "database at {} is encrypted (or is not a valid SQLCipher database) but the \
+                 supplied key does not open it; restore the matching db.key or DATABASE_KEY",
+                db.display()
+            ),
+            Self::DatabaseInUse { db } => write!(
+                f,
+                "database at {} is already open in another Voult process; stop that server \
+                 before starting another instance or rotating the key",
                 db.display()
             ),
             Self::Key(error) => write!(f, "{error}"),
@@ -145,9 +157,97 @@ fn io_error(path: &Path, source: io::Error) -> DbInitError {
     }
 }
 
+/// `<db>.lock` beside the database.
+fn lock_path(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// `<db>.rekey-tmp`, the destination of a key-rotation export.
+fn rekey_temp_path(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(".rekey-tmp");
+    PathBuf::from(name)
+}
+
+/// Exclusive, process-lifetime lock on `<db>.lock`.
+///
+/// The server holds this while it runs and `--rekey-db` requires it, so a
+/// running server can never have its database swapped underneath it, and two
+/// servers cannot open the same file. The lock is advisory (`flock`) and only
+/// coordinates Voult processes — exactly the set that touches these files.
+/// Released when dropped. (`File::try_lock` requires Rust ≥ 1.89.)
+pub struct DbLock {
+    _file: fs::File,
+}
+
+/// Acquires the database lock for the lifetime of the returned value.
+///
+/// `Ok(None)` for `:memory:` URLs, which have no file to lock.
+pub fn acquire_lock(database_url: &str) -> Result<Option<DbLock>, DbInitError> {
+    let Some(db_path) = file::sqlite_file_path(database_url) else {
+        return Ok(None);
+    };
+    let path = lock_path(&db_path);
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|source| io_error(&path, source))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(DbLock { _file: file })),
+        Err(std::fs::TryLockError::WouldBlock) => Err(DbInitError::DatabaseInUse { db: db_path }),
+        Err(std::fs::TryLockError::Error(source)) => Err(io_error(&path, source)),
+    }
+}
+
+/// Removes a `<db>.rekey-tmp` left behind by a crashed rotation.
+///
+/// Must only be called while holding the database lock: a live rotation is the
+/// only writer of that file.
+pub fn cleanup_stale_rotation_temp(database_url: &str) {
+    let Some(path) = file::sqlite_file_path(database_url) else {
+        return;
+    };
+    let temp = rekey_temp_path(&path);
+    if !temp.exists() {
+        return;
+    }
+    match fs::remove_file(&temp) {
+        Ok(()) => LOG.warn(
+            format_args!("removed a stale rotation temporary at {}", temp.display()),
+            logger::Metadata::new(),
+        ),
+        Err(error) => LOG.warn(
+            format_args!(
+                "could not remove stale rotation temporary {}: {error}",
+                temp.display()
+            ),
+            logger::Metadata::new(),
+        ),
+    }
+}
+
 /// Prepares the database file and resolves its key, without opening a pooled
 /// connection. See the module docs for the three states.
 pub async fn prepare(database_url: &str) -> Result<PreparedDatabase, DbInitError> {
+    let env_key = key::from_env()?;
+    prepare_with_key(database_url, env_key, true).await
+}
+
+/// The testable core of [`prepare`].
+///
+/// `env_key` is the parsed `DATABASE_KEY`, passed explicitly so tests can
+/// exercise the override without mutating process environment. `reconcile`
+/// enables the rotation/startup repair (promote `db.key.new`, delete a stale
+/// one, chmod); `--db-status` passes `false` and must not mutate anything.
+async fn prepare_with_key(
+    database_url: &str,
+    env_key: Option<DbKey>,
+    reconcile: bool,
+) -> Result<PreparedDatabase, DbInitError> {
     let Some(path) = file::sqlite_file_path(database_url) else {
         // In-memory databases have no at-rest representation; tests use them.
         return Ok(PreparedDatabase {
@@ -161,13 +261,13 @@ pub async fn prepare(database_url: &str) -> Result<PreparedDatabase, DbInitError
         // Checked before keys or permissions: the refusal must not modify the
         // file in any way, not even its mode.
         DbFileState::Plaintext => Err(DbInitError::PlaintextDatabase(path)),
-        DbFileState::Missing => prepare_fresh(path),
-        DbFileState::Encrypted => prepare_existing(path).await,
+        DbFileState::Missing => prepare_fresh(path, env_key),
+        DbFileState::Encrypted => prepare_existing(path, env_key, reconcile).await,
     }
 }
 
-fn prepare_fresh(path: PathBuf) -> Result<PreparedDatabase, DbInitError> {
-    let (key, source) = match key::from_env()? {
+fn prepare_fresh(path: PathBuf, env_key: Option<DbKey>) -> Result<PreparedDatabase, DbInitError> {
+    let (key, source) = match env_key {
         Some(key) => (key, KeySource::Env),
         None => {
             let default_path = key::key_path(&path);
@@ -218,15 +318,32 @@ fn prepare_fresh(path: PathBuf) -> Result<PreparedDatabase, DbInitError> {
     })
 }
 
-async fn prepare_existing(path: PathBuf) -> Result<PreparedDatabase, DbInitError> {
+async fn prepare_existing(
+    path: PathBuf,
+    env_key: Option<DbKey>,
+    reconcile: bool,
+) -> Result<PreparedDatabase, DbInitError> {
     // An explicit override is authoritative: falling back to a file would hide
     // an operator misconfiguration.
-    if let Some(key) = key::from_env()? {
+    if let Some(key) = env_key {
         if file::probe(&path, &key).await.is_ok() {
-            chmod_existing(&path);
-            let key_path = key::key_path(&path);
-            if key_path.exists() {
-                chmod_existing(&key_path);
+            let default_path = key::key_path(&path);
+            let new_path = key::new_key_path(&path);
+            if default_path.exists() || new_path.exists() {
+                LOG.warn(
+                    format_args!(
+                        "{} is set; ignoring the key files in {}",
+                        config::ENV_DATABASE_KEY,
+                        path.parent().unwrap_or_else(|| Path::new(".")).display()
+                    ),
+                    logger::Metadata::new(),
+                );
+            }
+            if reconcile {
+                chmod_existing(&path);
+                if default_path.exists() {
+                    chmod_existing(&default_path);
+                }
             }
             LOG.log(
                 format_args!("database is encrypted at {}", path.display()),
@@ -250,15 +367,17 @@ async fn prepare_existing(path: PathBuf) -> Result<PreparedDatabase, DbInitError
         saw_new = true;
         if let Ok(key) = key::read_file(&new_path) {
             if file::probe(&path, &key).await.is_ok() {
-                fs::rename(&new_path, &default_path)
-                    .map_err(|source| io_error(&new_path, source))?;
-                key::fsync_dir(new_path.parent().unwrap_or_else(|| Path::new(".")));
-                chmod_existing(&default_path);
-                chmod_existing(&path);
-                LOG.log(
-                    "completed an interrupted database key rotation",
-                    logger::metadata! { "key_source" => "file" },
-                );
+                if reconcile {
+                    fs::rename(&new_path, &default_path)
+                        .map_err(|source| io_error(&new_path, source))?;
+                    key::fsync_dir(new_path.parent().unwrap_or_else(|| Path::new(".")));
+                    chmod_existing(&default_path);
+                    chmod_existing(&path);
+                    LOG.log(
+                        "completed an interrupted database key rotation",
+                        logger::metadata! { "key_source" => "file" },
+                    );
+                }
                 return Ok(PreparedDatabase {
                     key: Some(key),
                     source: Some(KeySource::File),
@@ -270,20 +389,22 @@ async fn prepare_existing(path: PathBuf) -> Result<PreparedDatabase, DbInitError
     if default_path.exists() {
         let key = key::read_file(&default_path)?;
         if file::probe(&path, &key).await.is_ok() {
-            if saw_new {
-                // The rotation never swapped the database; the new key is stale.
-                let _ = fs::remove_file(&new_path);
-                LOG.warn(
-                    "discarded a stale db.key.new from an interrupted rotation",
-                    logger::Metadata::new(),
+            if reconcile {
+                if saw_new {
+                    // The rotation never swapped the database; the new key is stale.
+                    let _ = fs::remove_file(&new_path);
+                    LOG.warn(
+                        "discarded a stale db.key.new from an interrupted rotation",
+                        logger::Metadata::new(),
+                    );
+                }
+                chmod_existing(&default_path);
+                chmod_existing(&path);
+                LOG.log(
+                    format_args!("database is encrypted at {}", path.display()),
+                    logger::metadata! { "key_source" => "file" },
                 );
             }
-            chmod_existing(&default_path);
-            chmod_existing(&path);
-            LOG.log(
-                format_args!("database is encrypted at {}", path.display()),
-                logger::metadata! { "key_source" => "file" },
-            );
             return Ok(PreparedDatabase {
                 key: Some(key),
                 source: Some(KeySource::File),
@@ -351,7 +472,9 @@ pub async fn print_status(database_url: &str) -> Result<(), DbInitError> {
         return Ok(());
     }
 
-    let prepared = prepare(database_url).await?;
+    // Read-only resolution: status must never promote db.key.new or chmod files.
+    let env_key = key::from_env()?;
+    let prepared = prepare_with_key(database_url, env_key, false).await?;
     let key = prepared
         .key
         .as_ref()
@@ -368,12 +491,10 @@ pub async fn print_status(database_url: &str) -> Result<(), DbInitError> {
         .fetch_one(&mut conn)
         .await
         .map_err(DbInitError::Sqlx)?;
-    let vaults: i64 = sqlx::query_scalar("SELECT count(*) FROM vault")
-        .fetch_one(&mut conn)
+    let vaults = file::count_rows(&mut conn, "vault")
         .await
         .map_err(DbInitError::Sqlx)?;
-    let migrations: i64 = sqlx::query_scalar("SELECT count(*) FROM seaql_migrations")
-        .fetch_one(&mut conn)
+    let migrations = file::count_rows(&mut conn, "seaql_migrations")
         .await
         .map_err(DbInitError::Sqlx)?;
     conn.close().await.map_err(DbInitError::Sqlx)?;
@@ -403,10 +524,19 @@ pub async fn rekey(database_url: &str) -> Result<(), DbInitError> {
         return Err(DbInitError::RekeyRequiresEncrypted(path));
     }
 
-    let prepared = prepare(database_url).await?;
-    if prepared.source != Some(KeySource::File) {
+    // Rotation manages db.key only; an env-managed key has to be rotated by
+    // whoever manages the environment.
+    if key::from_env()?.is_some() {
         return Err(DbInitError::RekeyNeedsFileKey);
     }
+
+    // Excluding a live server is mandatory: swapping the file under its open
+    // connection would lose writes and break its pool. `_lock` is held until
+    // this function returns.
+    let _lock = acquire_lock(database_url)?.ok_or(DbInitError::NoDatabaseFile)?;
+    cleanup_stale_rotation_temp(database_url);
+
+    let prepared = prepare_with_key(database_url, None, true).await?;
     let current = prepared
         .key
         .as_ref()
@@ -414,8 +544,7 @@ pub async fn rekey(database_url: &str) -> Result<(), DbInitError> {
 
     let new_key = DbKey::generate();
     let new_key_path = key::new_key_path(&path);
-    let temp_path = PathBuf::from(format!("{}.rekey-tmp", path.display()));
-    let _ = fs::remove_file(&temp_path);
+    let temp_path = rekey_temp_path(&path);
 
     // The new key must be durable before the database is written under it.
     key::write_file_atomic(&new_key_path, &new_key)?;
@@ -579,6 +708,15 @@ mod tests {
         .unwrap();
         conn.close().await.unwrap();
 
+        // A running server holds this lock; rotation must refuse instead of
+        // swapping the file underneath it.
+        let held = acquire_lock(&url(&path)).unwrap().expect("file-backed");
+        assert!(matches!(
+            rekey(&url(&path)).await,
+            Err(DbInitError::DatabaseInUse { .. })
+        ));
+        drop(held);
+
         rekey(&url(&path)).await.unwrap();
 
         let new_key = key::read_file(&key::key_path(&path)).unwrap();
@@ -627,6 +765,98 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn the_database_lock_excludes_a_second_holder() {
+        let dir = temp_dir("lock");
+        let path = dir.join("voult.db");
+        let url = url(&path);
+
+        let held = acquire_lock(&url).unwrap().expect("file-backed");
+        assert!(matches!(
+            acquire_lock(&url),
+            Err(DbInitError::DatabaseInUse { .. })
+        ));
+        drop(held);
+        assert!(acquire_lock(&url).unwrap().is_some());
+        assert!(acquire_lock("sqlite::memory:").unwrap().is_none());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn env_key_creates_and_opens_without_a_key_file() {
+        let dir = temp_dir("env-key");
+        let path = dir.join("voult.db");
+        let url = url(&path);
+        let key = DbKey::from_hex(&"44".repeat(32)).unwrap();
+
+        let prepared = prepare_with_key(&url, Some(key), true).await.unwrap();
+        assert_eq!(prepared.source, Some(KeySource::Env));
+        assert!(!key::key_path(&path).exists());
+
+        let db = establish_connection(&url, prepared.key.as_ref())
+            .await
+            .unwrap();
+        db.execute_unprepared("CREATE TABLE probe (id TEXT)")
+            .await
+            .unwrap();
+        drop(db);
+
+        let wrong = DbKey::from_hex(&"55".repeat(32)).unwrap();
+        assert!(matches!(
+            prepare_with_key(&url, Some(wrong), true).await,
+            Err(DbInitError::KeyMismatch { .. })
+        ));
+
+        let again = DbKey::from_hex(&"44".repeat(32)).unwrap();
+        let prepared = prepare_with_key(&url, Some(again), true).await.unwrap();
+        assert_eq!(prepared.source, Some(KeySource::Env));
+        assert!(!key::key_path(&path).exists());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_only_resolution_does_not_mutate_a_pending_rotation() {
+        let dir = temp_dir("readonly");
+        let path = dir.join("voult.db");
+        let url = url(&path);
+        let prepared = prepare(&url).await.unwrap();
+        let old_key = prepared.key.unwrap();
+        drop(establish_connection(&url, Some(&old_key)).await.unwrap());
+
+        // Simulate the post-swap crash state once more, then resolve without
+        // reconcile (what --db-status does).
+        let new_key = DbKey::generate();
+        let temp = rekey_temp_path(&path);
+        file::export_with_key(&path, &old_key, &temp, &new_key)
+            .await
+            .unwrap();
+        key::write_file_atomic(&key::new_key_path(&path), &new_key).unwrap();
+        fs::rename(&temp, &path).unwrap();
+
+        let read_only = prepare_with_key(&url, None, false).await.unwrap();
+        assert!(
+            file::probe(&path, read_only.key.as_ref().unwrap())
+                .await
+                .is_ok()
+        );
+        assert!(
+            key::new_key_path(&path).exists(),
+            "read-only resolution must not promote db.key.new"
+        );
+
+        let reconciled = prepare_with_key(&url, None, true).await.unwrap();
+        assert!(
+            file::probe(&path, reconciled.key.as_ref().unwrap())
+                .await
+                .is_ok()
+        );
+        assert!(!key::new_key_path(&path).exists());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The key must never reach a log record. SeaORM enables SQLx statement
     /// logging at `Info` by default and SQLx logs the whole `PRAGMA key = ...`
     /// string, so removing `sqlx_logging(false)` makes this test fail.
@@ -663,10 +893,27 @@ mod tests {
         let hex = key.to_hex();
 
         let db = establish_connection(&url(&path), Some(&key)).await.unwrap();
-        db.execute_unprepared("CREATE TABLE probe (id TEXT)")
+        db.execute_unprepared(
+            "CREATE TABLE probe (id TEXT);
+             CREATE TABLE vault (id TEXT PRIMARY KEY);
+             CREATE TABLE seaql_migrations (version TEXT PRIMARY KEY);",
+        )
+        .await
+        .unwrap();
+        drop(db);
+
+        // Cover the other keyed raw paths too: the startup probe and the
+        // rotation export/verify.
+        file::probe(&path, &key).await.unwrap();
+        let rotated = dir.join("rotated.db");
+        let new_key = DbKey::generate();
+        file::export_with_key(&path, &key, &rotated, &new_key)
             .await
             .unwrap();
-        drop(db);
+        file::verify_copy(&path, &key, &rotated, &new_key)
+            .await
+            .unwrap();
+        fs::remove_file(&rotated).unwrap();
 
         let captured = RECORDS.get().unwrap().lock().unwrap().join("\n");
         assert!(

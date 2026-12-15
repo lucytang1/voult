@@ -81,7 +81,9 @@ maintain, test, or get wrong.
 
 **Rotation.** `--rekey-db` re-exports the database under a new key rather than rewriting
 it in place, because an interrupted in-place rekey has no recovery path. A crash between
-the database swap and the key-file swap repairs itself on the next start.
+the database swap and the key-file swap repairs itself on the next start. The server
+holds an exclusive lock on the database while it runs and rotation requires the same
+lock, so the two can never overlap: rotation refuses while the server is running.
 
 **Logging.** SQLx statement logging is turned off for the keyed connection. This is not
 hygiene; it is correctness. SeaORM enables statement logging at `Info` by default and
@@ -134,6 +136,8 @@ sessions. The macOS app build grows slightly.
 - Losing `db.key` loses the server's database: the vault rows cannot be reconstructed by
   the server. Startup will stop and say so rather than pretending the database is new.
 - A downgrade to a pre-SQLCipher build is not supported; the file would be unreadable.
+- Stop the server before `--rekey-db`; the command refuses while the server holds the
+  database lock. `--db-status` is read-only and works while the server runs.
 - Debug logs are safe to share: the key never enters them.
 - The release build on macOS uses CommonCrypto, so the shipped binary gains no OpenSSL
   dependency. Linux development needs OpenSSL headers at build time.
@@ -208,17 +212,17 @@ Versions in `apps/server/Cargo.lock`: `sea-orm 2.0.0-rc.34`, `sqlx 0.8.6`,
 | File | Contents |
 |---|---|
 | `apps/server/src/db/key.rs` | `DbKey`, hex parse/format, redacted `Debug`, env/file resolution, atomic 0600 write, `db.key.new` reconciliation |
-| `apps/server/src/db/file.rs` | `inspect()`, `sqlite_file_path()`, keyed `export_with_key()` + verification, `rekey()` |
+| `apps/server/src/db/file.rs` | `inspect()`, `sqlite_file_path()`, `count_rows()`, keyed `open_keyed()`/`probe()`/`export_with_key()` + verification |
 
 **Edit**
 
 | File | Change |
 |---|---|
-| `apps/server/src/db.rs` → `apps/server/src/db/mod.rs` | keep the `DbPool` alias; add `prepare()` state machine and keyed `establish_connection()` |
-| `apps/server/src/main.rs` | private data dir, CLI modes, `db::prepare()` before `establish_connection` |
+| `apps/server/src/db.rs` → `apps/server/src/db/mod.rs` | keep the `DbPool` alias; add `prepare()` state machine, `DbLock`/`acquire_lock()`, stale-temp cleanup, keyed `establish_connection()`, `--db-status`, `--rekey-db` |
+| `apps/server/src/main.rs` | private data dir, CLI modes, acquire the database lock, `db::prepare()` before `establish_connection` |
 | `apps/server/src/config.rs` | `ENV_DATABASE_KEY`, `ensure_private_data_dir()`/`ensure_private_file()`, doc table row |
 | `apps/server/Cargo.toml` | `libsqlite3-sys = { version = "0.30.1", features = ["bundled-sqlcipher"] }`; `sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }` (only for the rotation export/verify path); comment that both versions must track `sqlx-sqlite` |
-| `.gitignore`, `apps/server/.gitignore` | `db.key`, `db.key.new`, `*.rekey-tmp` |
+| `.gitignore`, `apps/server/.gitignore` | `db.key`, `db.key.new`, `db.key.tmp`, `*.rekey-tmp`, `*.db.lock` |
 | `.env.example`, `README.md` | `DATABASE_KEY`, fresh-slate + key/backup notes |
 | `AGENTS.md`, `apps/server/architecture.md` | at-rest storage + the logging gotcha |
 | `SECURITY_AND_FEATURE_ROADMAP.md` | P1 evidence + changelog |
@@ -284,7 +288,13 @@ first. Opens the DB ⇒ promote it to `db.key` (fsync dir). Fails ⇒ delete it 
 2. `config::ensure_private_data_dir()`: `create_dir_all(voult_data_dir())` then chmod
    0700. Call immediately after step 1, before `database_url()` creates the directory.
 3. `let database_url = config::database_url(env);`
-4. `let prepared = db::prepare(&database_url, env).await?`:
+4. Run mode only: `let _lock = db::acquire_lock(&database_url)?.ok_or(NoDatabaseFile)?`
+   (a no-op returning `Ok(None)` for `:memory:`) and hold it for the server's lifetime.
+   It is an exclusive `flock` on `<db>.lock`; a second server or `--rekey-db` gets
+   `DbInitError::DatabaseInUse`. Then `db::cleanup_stale_rotation_temp(&database_url)`
+   — a `<db>.rekey-tmp` is only stale once the lock is held.
+5. `let prepared = db::prepare(&database_url).await?` (`key::from_env()` is read inside;
+   tests use `prepare_with_key(url, env_key, reconcile)` directly):
    - `sqlite_file_path(&url) -> Option<PathBuf>` (`None` for `:memory:`); handle
      `sqlite:///abs`, `sqlite://rel`, and an optional `?query`; no percent-decoding.
    - `let state = inspect(path)`.
@@ -292,18 +302,22 @@ first. Opens the DB ⇒ promote it to `db.key` (fsync dir). Fails ⇒ delete it 
      permissions or anything else**. Do not convert, back up, chmod, delete, or generate
      a key.
    - Resolve the key per A4 using `state`; the matrix never generates a key for
-     `Plaintext`.
+     `Plaintext`. When `DATABASE_KEY` is set and a key file exists, warn that the file
+     is ignored.
    - `Missing` ⇒ create the DB file with `OpenOptions::mode(0o600)` **before** SQLite
      opens it.
    - Chmod an existing encrypted DB/key to 0600.
-   - Return `PreparedDatabase { key: Option<DbKey> }`.
-5. `db::establish_connection(&database_url, prepared.key.as_ref()).await?` (A6).
-6. `Migrator::up(&db, None).await` (unchanged).
-7. Continue with the existing startup.
+   - Return `PreparedDatabase { key: Option<DbKey>, source: Option<KeySource> }`.
+6. `db::establish_connection(&database_url, prepared.key.as_ref()).await?` (A6).
+7. `Migrator::up(&db, None).await` (unchanged).
+8. Continue with the existing startup.
 
-Any failure before step 7: log one `error` line via `crates/logger` (no key bytes) and
-exit non-zero so the launcher shows `Crashed`. No `.lock`, no `.bak`, no `.enc-tmp` —
-there is nothing to serialize or clean up on the fresh-slate model.
+Any failure before step 8: log one `error` line via `crates/logger` (no key bytes) and
+exit non-zero so the launcher shows `Crashed`. No `.bak`, no `.enc-tmp`; the only
+long-lived extra file is `<db>.lock` (0600, empty, never unlinked — unlinking a lock file
+while another process may open it is racy). `--db-status` does **not** take the lock and
+resolves keys with `reconcile = false`, so it never promotes `db.key.new`, deletes it, or
+chmods anything.
 
 ## A6. Keyed connection
 
@@ -355,19 +369,23 @@ pub async fn establish_connection(
 
 Parsed in `main()` before Actix starts, after dotenv/logger/env. No new dependency.
 
-- `pass-manager --db-status` — print DB path, state, `cipher_version`, `sqlite_version`,
-  key source (`env`/`file`), `COUNT(*) FROM vault`, applied migration count. Never the
-  key.
-- `pass-manager --rekey-db` — requires the key from `db.key`; if `DATABASE_KEY` is set,
-  refuse with guidance (this command only manages the file). Then:
-  1. generate `K2`, write `db.key.new` (0600, fsync);
-  2. export the keyed DB to `<db>.rekey-tmp` under `K2`; verify: `PRAGMA cipher_version`
+- `pass-manager --db-status` — read-only. Prints DB path, state, `cipher_version`,
+  `sqlite_version`, key source (`env`/`file`), `COUNT(*) FROM vault`, applied migration
+  count (missing tables count as 0). Never the key, never mutates files, takes no lock,
+  so it works while the server is running.
+- `pass-manager --rekey-db` — refuses immediately if `DATABASE_KEY` is set (this command
+  only manages the file), then requires the exclusive `<db>.lock` — a running server
+  fails with `DatabaseInUse` instead of having its file swapped underneath it. Then:
+  1. remove a stale `<db>.rekey-tmp` (we hold the lock);
+  2. generate `K2`, write `db.key.new` (0600, fsync); also `<db>.rekey-tmp` is created
+     0600 via `create_new`;
+  3. export the keyed DB to `<db>.rekey-tmp` under `K2`; verify: `PRAGMA cipher_version`
      non-empty, `PRAGMA integrity_check` = `ok`, `sqlite_master` `(type, name)` set
      matches, `COUNT(*)` matches for `vault` and `seaql_migrations`;
-  3. `fs::rename(rekey-tmp, db)`; fsync dir;
-  4. `fs::rename(db.key.new, db.key)`; fsync dir.
-  Crash between 3 and 4 is repaired by A4's `.new` reconciliation.
-- Unknown argument ⇒ usage on stderr, exit 2.
+  4. `fs::rename(rekey-tmp, db)`; fsync dir;
+  5. `fs::rename(db.key.new, db.key)`; fsync dir.
+  Crash between 4 and 5 is repaired by A4's `.new` reconciliation.
+- Extra arguments ⇒ usage on stderr, exit 2. `--help` / `-h` ⇒ usage on stdout, exit 0.
 
 ## A9. Logging and permissions
 
@@ -436,8 +454,12 @@ Wire `prepare()`, key custody, keyed connection, permissions, and the plaintext 
    rekeyed): next start promotes and serves.
 3. Crash before the swap (`db.key.new` present, DB under the old key): next start
    deletes `.new`, uses `db.key`, serves.
-4. `--db-status` prints the fields and no key material; `--rekey-db` with
-   `DATABASE_KEY` set refuses with guidance.
+4. `--db-status` prints the fields and no key material, works while the server runs, and
+   does not promote a pending `db.key.new`; `--rekey-db` with `DATABASE_KEY` set refuses
+   with guidance.
+5. With a server running: `--rekey-db` and a second server both exit 1 with
+   `DatabaseInUse`; after the server stops, `--rekey-db` succeeds.
+6. A stale `<db>.rekey-tmp` is removed on the next server start (after the lock is held).
 
 ### M3 — Hardening, docs, release gate
 
@@ -459,7 +481,8 @@ Unit:
 - `DbKey` `Debug` never contains the hex;
 - `sqlite_file_path`: absolute, relative, query string, `:memory:`;
 - `inspect`: missing, empty, SQLite magic, random 16 bytes;
-- `pragma_value` shape includes both double quotes.
+- `pragma_value` shape includes both double quotes;
+- `create_file` adopts an existing key (no overwrite) and leaves mode 0600.
 
 Integration (tempdir, real SQLCipher):
 
@@ -467,12 +490,18 @@ Integration (tempdir, real SQLCipher):
 - plaintext file → `prepare()` returns `PlaintextDatabase`, leaves the file
   byte-identical, creates no key;
 - wrong key leaves the file byte-identical;
+- env override (`prepare_with_key(..., Some(key), ...)`) creates/opens with no `db.key`;
+- lock exclusion: second `acquire_lock` → `DatabaseInUse`; succeeds after drop;
+- rekey refuses while the lock is held and succeeds after release;
+- read-only resolution (`reconcile = false`) leaves a pending `db.key.new` in place;
+- `count_rows` treats a missing table as 0;
 - rotation: new key reads, old key fails;
 - `PRAGMA integrity_check` returns `ok`.
 
 Log test: connect with a fixed key under a capturing logger and assert no record
-contains the hex. `log::set_boxed_logger` is process-global — put it behind a `Once`/
-mutex and keep it in one test module.
+contains the hex — covering `establish_connection`, `file::probe`, and
+`file::export_with_key`/`verify_copy`. `log::set_boxed_logger` is process-global — put it
+behind a `Once`/mutex and keep it in one test module.
 
 ## A12. Documentation and ignore files
 
@@ -484,7 +513,8 @@ mutex and keep it in one test module.
 - `AGENTS.md`: env paragraph + a gotcha bullet covering rules A0.2–A0.5.
 - `apps/server/architecture.md`: short "at rest" subsection.
 - `SECURITY_AND_FEATURE_ROADMAP.md`: evidence for the P1 items; changelog.
-- `.gitignore`, `apps/server/.gitignore`: `db.key`, `db.key.new`, `*.rekey-tmp`.
+- `.gitignore`, `apps/server/.gitignore`: `db.key`, `db.key.new`, `db.key.tmp`,
+  `*.rekey-tmp`, `*.db.lock`.
 
 ## A13. Assumptions
 
@@ -493,8 +523,9 @@ mutex and keep it in one test module.
 - Targets macOS arm64 (release) and Linux dev; `bundled-sqlcipher` is Unix-only. If
   Windows ever matters, switch to `bundled-sqlcipher-vendored-openssl`.
 - Production `DATABASE_URL` is a filesystem path; `:memory:` is tests only.
-- One server process per DB; two starts at once are already unsupported (port bind), and
-  key creation is fail-closed via `create_new`.
+- One server process per DB is enforced by the exclusive `<db>.lock` (advisory `flock`).
+  Requires Rust ≥ 1.89 for `File::try_lock` (CI uses stable; the migration crate's MSRV is
+  unaffected).
 - No legacy SQLCipher v1–v3 files exist; all new files use v4 defaults.
 
 ## A14. Spike evidence (2026-12-01, throwaway crate, same crate versions)

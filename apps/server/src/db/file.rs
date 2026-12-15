@@ -153,6 +153,27 @@ pub async fn export_with_key(
     conn.close().await.map_err(ExportError::Sqlx)
 }
 
+/// `SELECT count(*) FROM <table>`, treating a missing table as zero.
+///
+/// An encrypted database can exist before migrations have ever run (the
+/// process died between `prepare` and `Migrator::up`); rotation and `--db-status`
+/// must still describe it instead of failing on "no such table". The table
+/// names are internal constants, never user input.
+pub async fn count_rows(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<i64, sqlx::Error> {
+    let sql = format!("SELECT count(*) FROM {table}");
+    match sqlx::query_scalar::<_, i64>(&sql)
+        .fetch_one(&mut *conn)
+        .await
+    {
+        Ok(rows) => Ok(rows),
+        Err(sqlx::Error::Database(error)) if error.message().contains("no such table") => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
 /// What we compare between the source and a rotated copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -172,12 +193,8 @@ async fn fingerprint(conn: &mut sqlx::SqliteConnection) -> Result<Fingerprint, E
     .await
     .map_err(ExportError::Sqlx)?;
 
-    let vault_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM vault")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(ExportError::Sqlx)?;
-    let migration_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM seaql_migrations")
-        .fetch_one(&mut *conn)
+    let vault_rows = count_rows(conn, "vault").await.map_err(ExportError::Sqlx)?;
+    let migration_rows = count_rows(conn, "seaql_migrations")
         .await
         .map_err(ExportError::Sqlx)?;
 
@@ -335,6 +352,27 @@ mod tests {
         fs::write(&encrypted, [0x42u8; 64]).unwrap();
         assert_eq!(inspect(&encrypted).unwrap(), DbFileState::Encrypted);
 
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn count_rows_treats_a_missing_table_as_zero() {
+        let dir = temp_dir("count");
+        let path = dir.join("fresh.db");
+        let key = DbKey::from_hex(&"66".repeat(32)).unwrap();
+        let mut conn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .pragma("key", key.pragma_value())
+                .disable_statement_logging(),
+        )
+        .await
+        .unwrap();
+        conn.execute("CREATE TABLE actual (id TEXT)").await.unwrap();
+        assert_eq!(count_rows(&mut conn, "vault").await.unwrap(), 0);
+        assert_eq!(count_rows(&mut conn, "actual").await.unwrap(), 0);
+        conn.close().await.unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
