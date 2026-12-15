@@ -3,8 +3,10 @@
 //! The server database is encrypted with SQLCipher under a random 256-bit key.
 //! The key is a *storage* secret: it is unrelated to vault crypto, is never
 //! derived from the master password, and never leaves this process. It lives in
-//! a 0600 `db.key` file beside the database, with `DATABASE_KEY` as an operator
-//! override for deployments that manage secrets externally.
+//! a 0600 `<db>.key` file beside the database (e.g. `voult.db.key`), with
+//! `DATABASE_KEY` as an operator override for deployments that manage secrets
+//! externally. The key is scoped to one database *file*, not to a directory, so
+//! two databases never share a key.
 //!
 //! Format: exactly 64 lowercase hex characters plus a trailing newline. Hex is
 //! deliberately boring: it is unambiguous, fixed-length, and can be embedded in
@@ -173,22 +175,22 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// `db.key` in the database's directory.
+/// `<db>.key` beside the database, e.g. `voult.db.key`.
+///
+/// Derived from the database *file* name, not its directory: two databases in
+/// the same folder must not share a key, or rotating one would invalidate the
+/// other and a single leaked key would open both.
 pub fn key_path(db_path: &Path) -> PathBuf {
-    parent_dir(db_path).join("db.key")
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(".key");
+    PathBuf::from(name)
 }
 
-/// `db.key.new`, written first by `--rekey-db` and promoted after the swap.
+/// `<db>.key.new`, written first by `--rekey-db` and promoted after the swap.
 pub fn new_key_path(db_path: &Path) -> PathBuf {
-    parent_dir(db_path).join("db.key.new")
-}
-
-fn parent_dir(db_path: &Path) -> PathBuf {
-    db_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."))
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(".key.new");
+    PathBuf::from(name)
 }
 
 /// The key from `DATABASE_KEY`, if it is set and parses.
@@ -380,10 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn key_files_are_scoped_to_the_database_file() {
+        let one = key_path(Path::new("/data/one.db"));
+        let two = key_path(Path::new("/data/two.db"));
+        assert_eq!(one, PathBuf::from("/data/one.db.key"));
+        assert_eq!(two, PathBuf::from("/data/two.db.key"));
+        assert_ne!(one, two);
+        assert_eq!(
+            new_key_path(Path::new("/data/voult.db")),
+            PathBuf::from("/data/voult.db.key.new")
+        );
+    }
+
+    #[test]
     fn create_file_adopts_an_existing_key_instead_of_overwriting_it() {
         let dir = std::env::temp_dir().join(format!("voult-key-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("db.key");
+        let path = key_path(&dir.join("voult.db"));
 
         let first = create_file(&path).unwrap();
         let second = create_file(&path).unwrap();

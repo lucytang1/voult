@@ -109,7 +109,7 @@ All env vars are optional with per-install defaults. Loaded from the current dir
 | `VOULT_ENV` | `production` | `development` → DB in `apps/server/voult.db`; `production` → `~/Library/Application Support/Voult/voult.db` |
 | `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (case-insensitive; `info` aliases `log`). Controls all server and launcher logging, including Actix, SeaORM/SQLx, and other `log`-facade records through the global backend. `RUST_LOG` is ignored. |
 | `DATABASE_URL` | `sqlite://…?mode=rwc` per `VOULT_ENV` | SQLite connection string |
-| `DATABASE_KEY` | per-install `db.key` (0600) beside the database | Exactly 64 hex chars. SQLCipher raw key for the server database; when unset the server generates `db.key` on first start. |
+| `DATABASE_KEY` | per-database `<db>.key` (0600) beside the database, e.g. `voult.db.key` | Exactly 64 hex chars. SQLCipher raw key for the server database; when unset the server generates `db.key` on first start. |
 | `SESSION_COOKIE_KEY` | per-install `~/Library/Application Support/Voult/session.key` (0600, 64B base64) | Must be ≥64 chars if provided, else ignored with warning |
 | `STATIC_DIR` | probe `Resources/dist` (Voult.app) then `../client/dist` | Override for custom bundle location |
 | `CORS_ORIGINS` | `http://localhost:8081,http://127.0.0.1:8081` | Comma-separated, credentials enabled |
@@ -119,7 +119,7 @@ All env vars are optional with per-install defaults. Loaded from the current dir
 | `SESSION_TTL_SECONDS` | `604800` (7d idle) | Persistent session TTL |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Enable Drive sync; also need `GOOGLE_OAUTH_REDIRECT_URI` |
 
-**Server database at rest.** `voult.db` is SQLCipher-encrypted (AES-256-CBC + HMAC-SHA512, page-level). The key is a random 256-bit secret in a 0600 `db.key` beside the file, or `DATABASE_KEY` when an operator manages it. A database created by an earlier build is **refused, not converted** — delete it before starting this build (see `plans/server-database-encryption.md`). Back up `voult.db` and `db.key` together: one without the other is useless. `pass-manager --db-status` prints the cipher and SQLite versions plus the key source (never the key); `pass-manager --rekey-db` rotates the key; the server must be stopped for that (it holds the database lock while running, and rotation requires the same lock).
+**Server database at rest.** `voult.db` is SQLCipher-encrypted (AES-256-CBC + HMAC-SHA512, page-level). The key is a random 256-bit secret in a 0600 `<db>.key` beside the file (`voult.db.key` for the default database) — one key per database file — or `DATABASE_KEY` when an operator manages it. A database created by an earlier build is **refused, not converted** — delete it before starting this build (see `plans/server-database-encryption.md`). Back up `voult.db` and its key file (`voult.db.key`) together: one without the other is useless. `pass-manager --db-status` prints the cipher and SQLite versions plus the key source (never the key); `pass-manager --rekey-db` rotates the key; the server must be stopped for that (it holds the database lock while running, and rotation requires the same lock).
 
 See `.env.example` for a copy-paste template.
 

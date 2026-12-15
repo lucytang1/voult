@@ -69,10 +69,12 @@ Rejected alternatives, with the reason they stay rejected:
 
 ## The decisions
 
-**Key custody.** A random 256-bit key per install, stored as a 0600 `db.key` beside the
-database, with `DATABASE_KEY` as an operator override. Not derived from the master
-password: the server must start unattended, and a raw random key skips PBKDF2 on every
-connection. The key is a *storage* secret, unrelated to vault crypto.
+**Key custody.** A random 256-bit key per **database file**, stored as a 0600 `<db>.key`
+beside it (e.g. `voult.db.key`), with `DATABASE_KEY` as an operator override. Two
+database files — even in the same directory — get different keys, so losing, leaking or
+rotating one never affects the other. Not derived from the master password: the server
+must start unattended, and a raw random key skips PBKDF2 on every connection. The key is
+a *storage* secret, unrelated to vault crypto.
 
 **Fresh start only.** A plaintext `voult.db` is an error: the server stops, names the
 file, and says this build does not convert it. It does not back it up, rewrite it, or
@@ -98,7 +100,7 @@ binary does not open an old plaintext file.
 
 ## How it works, in one pass
 
-After this change the database is a locked box. `db.key` is the only key: 32 random
+After this change the database is a locked box. Its `<db>.key` file is the only key: 32 random
 bytes, created on first run, never derived from the master password — the server has to
 start without anyone typing anything.
 
@@ -107,13 +109,13 @@ rest:
 
 | What the server finds | What it does |
 |---|---|
-| No `voult.db` yet (first run) | Creates `db.key`, then a new encrypted database |
-| An encrypted `voult.db` | Loads `db.key` and opens it |
+| No `voult.db` yet (first run) | Creates `<db>.key`, then a new encrypted database |
+| An encrypted `voult.db` | Loads `<db>.key` and opens it |
 | A plaintext `voult.db` | Stops, names the file, says this build does not convert it |
 | An encrypted `voult.db` with no usable key | Stops and names the expected key file |
 
-"Usable key" means `DATABASE_KEY` if the operator set it, otherwise `db.key` (or a
-`db.key.new` left behind by an interrupted rotation). Startup never guesses, never
+"Usable key" means `DATABASE_KEY` if the operator set it, otherwise `<db>.key` (or a
+`<db>.key.new` left behind by an interrupted rotation). Startup never guesses, never
 converts, and never deletes a database it did not create.
 
 Once the file is open, the key and a few hardening settings are applied to every pooled
@@ -121,7 +123,7 @@ connection, and the first schema read fails immediately with a clear message if 
 is wrong — a bad key is caught at startup, not halfway through serving requests.
 
 Rotation is the same idea with a second file: export the encrypted database under a new
-key, swap the database, then promote `db.key.new` to `db.key`. If the process dies
+key, swap the database, then promote `<db>.key.new` to `<db>.key`. If the process dies
 between those two swaps, the next start tries the new key first and promotes it when it
 opens the database.
 
@@ -132,8 +134,9 @@ sessions. The macOS app build grows slightly.
 
 - A fresh data directory is required. A pre-existing `voult.db` must be deleted by the
   operator; the server refuses it and offers no conversion.
-- Back up `voult.db` **and** `db.key` together. One without the other is useless.
-- Losing `db.key` loses the server's database: the vault rows cannot be reconstructed by
+- Back up `voult.db` **and** its key file (`voult.db.key`) together. One without the other
+  is useless.
+- Losing `<db>.key` loses the server's database: the vault rows cannot be reconstructed by
   the server. Startup will stop and say so rather than pretending the database is new.
 - A downgrade to a pre-SQLCipher build is not supported; the file would be unreadable.
 - Stop the server before `--rekey-db`; the command refuses while the server holds the
@@ -211,7 +214,7 @@ Versions in `apps/server/Cargo.lock`: `sea-orm 2.0.0-rc.34`, `sqlx 0.8.6`,
 
 | File | Contents |
 |---|---|
-| `apps/server/src/db/key.rs` | `DbKey`, hex parse/format, redacted `Debug`, env/file resolution, atomic 0600 write, `db.key.new` reconciliation |
+| `apps/server/src/db/key.rs` | `DbKey`, hex parse/format, redacted `Debug`, env/file resolution, atomic 0600 write, `<db>.key.new` reconciliation |
 | `apps/server/src/db/file.rs` | `inspect()`, `sqlite_file_path()`, `count_rows()`, keyed `open_keyed()`/`probe()`/`export_with_key()` + verification |
 
 **Edit**
@@ -222,7 +225,7 @@ Versions in `apps/server/Cargo.lock`: `sea-orm 2.0.0-rc.34`, `sqlx 0.8.6`,
 | `apps/server/src/main.rs` | private data dir, CLI modes, acquire the database lock, `db::prepare()` before `establish_connection` |
 | `apps/server/src/config.rs` | `ENV_DATABASE_KEY`, `ensure_private_data_dir()`/`ensure_private_file()`, doc table row |
 | `apps/server/Cargo.toml` | `libsqlite3-sys = { version = "0.30.1", features = ["bundled-sqlcipher"] }`; `sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }` (only for the rotation export/verify path); comment that both versions must track `sqlx-sqlite` |
-| `.gitignore`, `apps/server/.gitignore` | `db.key`, `db.key.new`, `db.key.tmp`, `*.rekey-tmp`, `*.db.lock` |
+| `.gitignore`, `apps/server/.gitignore` | `*.db.key`, `*.db.key.new`, `*.db.key.tmp`, `*.rekey-tmp`, `*.db.lock` |
 | `.env.example`, `README.md` | `DATABASE_KEY`, fresh-slate + key/backup notes |
 | `AGENTS.md`, `apps/server/architecture.md` | at-rest storage + the logging gotcha |
 | `SECURITY_AND_FEATURE_ROADMAP.md` | P1 evidence + changelog |
@@ -251,17 +254,20 @@ impl fmt::Debug for DbKey { /* "DbKey(<redacted>)" */ }
 - `DATABASE_KEY` accepts the same 64 hex chars, trimmed, case-insensitive. If set but
   invalid: abort startup. Never fall back to a file.
 - No `Display`, no `Serialize`, no `Clone` into anything formattable.
-- Key file path: `db.key` in the **database's parent directory** (dev:
-  `apps/server/db.key`; prod: the Application Support directory). Custom `DATABASE_URL`
-  → beside that file.
+- Key file path: `<db>.key` appended to the database path (dev:
+  `apps/server/voult.db.key`; prod: `~/Library/Application Support/Voult/voult.db.key`).
+  It is scoped to the database **file**, not its directory: `/x/one.db` and `/x/two.db`
+  use `/x/one.db.key` and `/x/two.db.key`, so two databases never share a key or a
+  rotation.
 - Initial creation: write with `OpenOptions::create_new(true).mode(0o600)`, `sync_all`.
-  On `AlreadyExists`, re-read the file instead of overwriting; if it is missing or short,
-  exit with "another instance is initializing the database".
-- Rotation uses `db.key.new` in the same directory.
+  On `AlreadyExists`, re-read the file (retrying briefly for an in-flight write) instead
+  of overwriting; if it is still unreadable, exit with "another Voult process is still
+  writing the database key".
+- Rotation uses `<db>.key.new` beside it.
 
 ## A4. Resolution matrix
 
-Candidate order: `DATABASE_KEY` (if set) → `db.key.new` → `db.key`. If the env var is
+Candidate order: `DATABASE_KEY` (if set) → `<db>.key.new` → `<db>.key`. If the env var is
 set, files are ignored entirely (no fallback). File states come from `inspect()`:
 
 - missing or 0 bytes → `Missing`
@@ -272,15 +278,15 @@ set, files are ignored entirely (no fallback). File states come from `inspect()`
 |---|---|---|
 | Missing | env | use env key; write no file |
 | Missing | file | use it |
-| Missing | none | generate → write `db.key` 0600 (must succeed) → create |
+| Missing | none | generate → write `<db>.key` 0600 (must succeed) → create |
 | Encrypted | env/file | open, probe, run migrations |
 | Encrypted | none | **abort** naming the DB and the expected key path |
 | Plaintext | any | **abort**: "existing plaintext database; this build does not convert it" |
 | any | env set but invalid | **abort** (config error) |
 
-`db.key.new` reconciliation (only when the env var is unset): if it exists, try it
-first. Opens the DB ⇒ promote it to `db.key` (fsync dir). Fails ⇒ delete it and use
-`db.key`. Both fail ⇒ abort and keep both files.
+`<db>.key.new` reconciliation (only when the env var is unset): if it exists, try it
+first. Opens the DB ⇒ promote it to `<db>.key` (fsync dir). Fails ⇒ delete it and use
+`<db>.key`. Both fail ⇒ abort and keep both files.
 
 ## A5. Startup sequence
 
@@ -316,7 +322,7 @@ Any failure before step 8: log one `error` line via `crates/logger` (no key byte
 exit non-zero so the launcher shows `Crashed`. No `.bak`, no `.enc-tmp`; the only
 long-lived extra file is `<db>.lock` (0600, empty, never unlinked — unlinking a lock file
 while another process may open it is racy). `--db-status` does **not** take the lock and
-resolves keys with `reconcile = false`, so it never promotes `db.key.new`, deletes it, or
+resolves keys with `reconcile = false`, so it never promotes `<db>.key.new`, deletes it, or
 chmods anything.
 
 ## A6. Keyed connection
@@ -360,7 +366,7 @@ pub async fn establish_connection(
   `refusing to open plaintext database at <path>; this build requires an encrypted
   database and does not convert. Delete it (or point DATABASE_URL elsewhere) and restart.`
   Exit 1. The file is not opened for writing, renamed, or deleted.
-- Encrypted DB with no key: name the DB, the expected key path (`<parent>/db.key`) and
+- Encrypted DB with no key: name the DB, the expected key path (`<db>.key`) and
   the `DATABASE_KEY` alternative. Exit 1.
 - Encrypted DB with a key that does not open it: the schema probe fails with a message
   covering both "wrong key" and "not a SQLCipher database". Exit 1. Keep both files.
@@ -377,13 +383,13 @@ Parsed in `main()` before Actix starts, after dotenv/logger/env. No new dependen
   only manages the file), then requires the exclusive `<db>.lock` — a running server
   fails with `DatabaseInUse` instead of having its file swapped underneath it. Then:
   1. remove a stale `<db>.rekey-tmp` (we hold the lock);
-  2. generate `K2`, write `db.key.new` (0600, fsync); also `<db>.rekey-tmp` is created
+  2. generate `K2`, write `<db>.key.new` (0600, fsync); also `<db>.rekey-tmp` is created
      0600 via `create_new`;
   3. export the keyed DB to `<db>.rekey-tmp` under `K2`; verify: `PRAGMA cipher_version`
      non-empty, `PRAGMA integrity_check` = `ok`, `sqlite_master` `(type, name)` set
      matches, `COUNT(*)` matches for `vault` and `seaql_migrations`;
   4. `fs::rename(rekey-tmp, db)`; fsync dir;
-  5. `fs::rename(db.key.new, db.key)`; fsync dir.
+  5. `fs::rename(<db>.key.new, db.key)`; fsync dir.
   Crash between 4 and 5 is repaired by A4's `.new` reconciliation.
 - Extra arguments ⇒ usage on stderr, exit 2. `--help` / `-h` ⇒ usage on stdout, exit 0.
 
@@ -401,7 +407,7 @@ Logging:
 Permissions (Unix only; the repo already uses `PermissionsExt`):
 
 - `voult_data_dir()` → 0700, even if it already existed (warn on failure, continue).
-- `voult.db`, `db.key`, `db.key.new`, `session.key`, `.env` → 0600.
+- `voult.db`, `voult.db.key`, `voult.db.key.new`, `session.key`, `.env` → 0600.
 - Create the DB file with `OpenOptions::mode(0o600)` before SQLite opens it, then chmod
   pre-existing files.
 
@@ -433,12 +439,12 @@ Wire `prepare()`, key custody, keyed connection, permissions, and the plaintext 
    (macOS) → dir 700, db and key 600.
 2. Plaintext DB: create one with an older build (or a plain `sqlite3` file shaped like
    the schema) → start → exit non-zero with the refusal message; `sha256sum` unchanged;
-   no `db.key` created; nothing renamed or deleted.
+   no `<db>.key` created; nothing renamed or deleted.
 3. Log hygiene: `VOULT_LOG_LEVEL=debug`, login + one write, then
-   `grep -F "$(cat db.key)" <log>` and `grep -F "x'$(cat db.key)'" <log>` → zero hits.
-4. Wrong key: replace `db.key` with another valid key → startup exits with the
+   `grep -F "$(cat voult.db.key)" <log>` and `grep -F "x'$(cat voult.db.key)'" <log>` → zero hits.
+4. Wrong key: replace `<db>.key` with another valid key → startup exits with the
    key-mismatch message; `sha256sum voult.db` unchanged; no new DB created.
-5. Missing key: move `db.key` away → startup exits naming the expected path; DB hash
+5. Missing key: move `<db>.key` away → startup exits naming the expected path; DB hash
    unchanged.
 6. `strings voult.db | grep -i '<known refresh token or vault id>'` → nothing.
 
@@ -448,14 +454,14 @@ Wire `prepare()`, key custody, keyed connection, permissions, and the plaintext 
 
 **Accept:**
 
-1. `--rekey-db` → new `db.key`; old key no longer opens; server starts; vaults log in;
-   `db.key.new` and `*.rekey-tmp` absent.
-2. Crash between DB swap and key promotion (leave `db.key.new` = new key, DB already
+1. `--rekey-db` → new `<db>.key`; old key no longer opens; server starts; vaults log in;
+   `<db>.key.new` and `*.rekey-tmp` absent.
+2. Crash between DB swap and key promotion (leave `<db>.key.new` = new key, DB already
    rekeyed): next start promotes and serves.
-3. Crash before the swap (`db.key.new` present, DB under the old key): next start
-   deletes `.new`, uses `db.key`, serves.
+3. Crash before the swap (`<db>.key.new` present, DB under the old key): next start
+   deletes `.new`, uses `<db>.key`, serves.
 4. `--db-status` prints the fields and no key material, works while the server runs, and
-   does not promote a pending `db.key.new`; `--rekey-db` with `DATABASE_KEY` set refuses
+   does not promote a pending `<db>.key.new`; `--rekey-db` with `DATABASE_KEY` set refuses
    with guidance.
 5. With a server running: `--rekey-db` and a second server both exit 1 with
    `DatabaseInUse`; after the server stops, `--rekey-db` succeeds.
@@ -467,7 +473,7 @@ Wire `prepare()`, key custody, keyed connection, permissions, and the plaintext 
 
 1. Tests from A11 exist and pass.
 2. macOS release build: `otool -L` on the server binary shows no `libssl`/`libcrypto`;
-   `find build/Voult.app -name '*.db' -o -name 'db.key'` is empty.
+   `find build/Voult.app -name '*.db' -o -name '*.db.key'` is empty.
 3. `cargo tree -i libsqlite3-sys` shows one version.
 4. Docs in A12 updated; roadmap P1 evidence cites this work (tokens at rest covered,
    backup/retention still open); changelog entry added.
@@ -486,14 +492,14 @@ Unit:
 
 Integration (tempdir, real SQLCipher):
 
-- fresh temp path → `prepare()` creates an encrypted DB and `db.key`;
+- fresh temp path → `prepare()` creates an encrypted DB and `<db>.key`;
 - plaintext file → `prepare()` returns `PlaintextDatabase`, leaves the file
   byte-identical, creates no key;
 - wrong key leaves the file byte-identical;
-- env override (`prepare_with_key(..., Some(key), ...)`) creates/opens with no `db.key`;
+- env override (`prepare_with_key(..., Some(key), ...)`) creates/opens with no `<db>.key`;
 - lock exclusion: second `acquire_lock` → `DatabaseInUse`; succeeds after drop;
 - rekey refuses while the lock is held and succeeds after release;
-- read-only resolution (`reconcile = false`) leaves a pending `db.key.new` in place;
+- read-only resolution (`reconcile = false`) leaves a pending `<db>.key.new` in place;
 - `count_rows` treats a missing table as 0;
 - rotation: new key reads, old key fails;
 - `PRAGMA integrity_check` returns `ok`.
@@ -505,7 +511,7 @@ behind a `Once`/mutex and keep it in one test module.
 
 ## A12. Documentation and ignore files
 
-- `README.md`: `DATABASE_KEY` row, `db.key` in the storage table, fresh-slate note
+- `README.md`: `DATABASE_KEY` row, `<db>.key` in the storage table, fresh-slate note
   ("pre-existing databases are refused, not converted"), "back up the DB and its key
   together".
 - `.env.example`: commented `DATABASE_KEY`, `openssl rand -hex 32`.
@@ -513,7 +519,7 @@ behind a `Once`/mutex and keep it in one test module.
 - `AGENTS.md`: env paragraph + a gotcha bullet covering rules A0.2–A0.5.
 - `apps/server/architecture.md`: short "at rest" subsection.
 - `SECURITY_AND_FEATURE_ROADMAP.md`: evidence for the P1 items; changelog.
-- `.gitignore`, `apps/server/.gitignore`: `db.key`, `db.key.new`, `db.key.tmp`,
+- `.gitignore`, `apps/server/.gitignore`: `*.db.key`, `*.db.key.new`, `*.db.key.tmp`,
   `*.rekey-tmp`, `*.db.lock`.
 
 ## A13. Assumptions
@@ -526,6 +532,8 @@ behind a `Once`/mutex and keep it in one test module.
 - One server process per DB is enforced by the exclusive `<db>.lock` (advisory `flock`).
   Requires Rust ≥ 1.89 for `File::try_lock` (CI uses stable; the migration crate's MSRV is
   unaffected).
+- Key scope: one key per database file (`<db>.key`), not per machine or directory. Two
+  vaults inside one database share the file key; their payloads keep their own vault keys.
 - No legacy SQLCipher v1–v3 files exist; all new files use v4 defaults.
 
 ## A14. Spike evidence (2026-12-01, throwaway crate, same crate versions)

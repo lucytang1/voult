@@ -78,7 +78,7 @@ pub enum DbInitError {
     NoDatabaseFile,
     /// `--rekey-db` on a database that is not encrypted yet.
     RekeyRequiresEncrypted(PathBuf),
-    /// `--rekey-db` with `DATABASE_KEY` set: the command manages `db.key` only.
+    /// `--rekey-db` with `DATABASE_KEY` set: the command manages the key file only.
     RekeyNeedsFileKey,
 }
 
@@ -101,7 +101,7 @@ impl fmt::Display for DbInitError {
             Self::KeyMismatch { db } => write!(
                 f,
                 "database at {} is encrypted (or is not a valid SQLCipher database) but the \
-                 supplied key does not open it; restore the matching db.key or DATABASE_KEY",
+                 supplied key does not open it; restore the matching key file or DATABASE_KEY",
                 db.display()
             ),
             Self::DatabaseInUse { db } => write!(
@@ -123,9 +123,9 @@ impl fmt::Display for DbInitError {
                 "--rekey-db requires an encrypted database; {} is not one",
                 path.display()
             ),
-            Self::RekeyNeedsFileKey => {
-                f.write_str("--rekey-db manages db.key only; unset DATABASE_KEY and run it again")
-            }
+            Self::RekeyNeedsFileKey => f.write_str(
+                "--rekey-db manages the key file only; unset DATABASE_KEY and run it again",
+            ),
         }
     }
 }
@@ -241,7 +241,7 @@ pub async fn prepare(database_url: &str) -> Result<PreparedDatabase, DbInitError
 ///
 /// `env_key` is the parsed `DATABASE_KEY`, passed explicitly so tests can
 /// exercise the override without mutating process environment. `reconcile`
-/// enables the rotation/startup repair (promote `db.key.new`, delete a stale
+/// enables the rotation/startup repair (promote `<db>.key.new`, delete a stale
 /// one, chmod); `--db-status` passes `false` and must not mutate anything.
 async fn prepare_with_key(
     database_url: &str,
@@ -361,7 +361,7 @@ async fn prepare_existing(
     let new_path = key::new_key_path(&path);
     let mut saw_new = false;
 
-    // `db.key.new` is written before the database swap during rotation. If it
+    // `<db>.key.new` is written before the database swap during rotation. If it
     // opens the database, the swap completed and the promotion was interrupted.
     if new_path.exists() {
         saw_new = true;
@@ -394,7 +394,7 @@ async fn prepare_existing(
                     // The rotation never swapped the database; the new key is stale.
                     let _ = fs::remove_file(&new_path);
                     LOG.warn(
-                        "discarded a stale db.key.new from an interrupted rotation",
+                        "discarded a stale key file from an interrupted rotation",
                         logger::Metadata::new(),
                     );
                 }
@@ -472,7 +472,7 @@ pub async fn print_status(database_url: &str) -> Result<(), DbInitError> {
         return Ok(());
     }
 
-    // Read-only resolution: status must never promote db.key.new or chmod files.
+    // Read-only resolution: status must never promote <db>.key.new or chmod files.
     let env_key = key::from_env()?;
     let prepared = prepare_with_key(database_url, env_key, false).await?;
     let key = prepared
@@ -524,7 +524,7 @@ pub async fn rekey(database_url: &str) -> Result<(), DbInitError> {
         return Err(DbInitError::RekeyRequiresEncrypted(path));
     }
 
-    // Rotation manages db.key only; an env-managed key has to be rotated by
+    // Rotation manages the key file only; an env-managed key has to be rotated by
     // whoever manages the environment.
     if key::from_env()?.is_some() {
         return Err(DbInitError::RekeyNeedsFileKey);
@@ -571,7 +571,7 @@ pub async fn rekey(database_url: &str) -> Result<(), DbInitError> {
     key::fsync_dir(path.parent().unwrap_or_else(|| Path::new(".")));
 
     // From here the database is under the new key. If promotion fails, leave
-    // `db.key.new` in place: the next startup tries it first and promotes it.
+    // `<db>.key.new` in place: the next startup tries it first and promotes it.
     fs::rename(&new_key_path, key::key_path(&path))
         .map_err(|source| io_error(&new_key_path, source))?;
     key::fsync_dir(path.parent().unwrap_or_else(|| Path::new(".")));
@@ -743,7 +743,7 @@ mod tests {
         );
 
         // Simulate the post-swap crash: the database is under a new key that
-        // still lives in db.key.new, while db.key is the old key.
+        // still lives in <db>.key.new, while <db>.key is the old key.
         let new_key = DbKey::generate();
         let temp = PathBuf::from(format!("{}.rekey-tmp", path.display()));
         file::export_with_key(&path, &old_key, &temp, &new_key)
@@ -843,7 +843,7 @@ mod tests {
         );
         assert!(
             key::new_key_path(&path).exists(),
-            "read-only resolution must not promote db.key.new"
+            "read-only resolution must not promote <db>.key.new"
         );
 
         let reconciled = prepare_with_key(&url, None, true).await.unwrap();

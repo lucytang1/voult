@@ -26,7 +26,8 @@ bindings, and Drive operations are likewise scoped to the authenticated
 ## Database at rest
 
 `voult.db` is SQLCipher-encrypted (AES-256-CBC + HMAC-SHA512, page-level). The
-key is a random 256-bit per-install secret in a 0600 `db.key` beside the file,
+key is a random 256-bit per-database secret in a 0600 `<db>.key` beside the file
+(`voult.db.key`),
 overridable with `DATABASE_KEY` (64 hex chars). `db::prepare` inspects the first
 16 bytes before opening anything: missing → create a key and the database,
 encrypted → load the key and probe the schema, plaintext → refuse. There is no
@@ -37,7 +38,7 @@ The keyed pool disables SQLx statement logging (`sqlx_logging(false)`) because
 SQLx logs the full `PRAGMA key` statement. `cipher_memory_security` and
 `temp_store=MEMORY` are set on every pooled connection. Rotation is
 `pass-manager --rekey-db` (export under a new key, verify, atomic swap, promote
-`db.key.new`); `--db-status` prints the cipher/SQLite versions and key source
+`<db>.key.new`); `--db-status` prints the cipher/SQLite versions and key source
 without any key material and is read-only. The server holds an exclusive
 `<db>.lock` for its lifetime: a second server or `--rekey-db` refuses rather
 than racing it. The data directory is 0700; the database, key files and

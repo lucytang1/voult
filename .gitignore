@@ -7,8 +7,8 @@ voult.db
 *.dmg
 *.tar.gz
 plans
-db.key
-db.key.new
-db.key.tmp
+*.db.key
+*.db.key.new
+*.db.key.tmp
 *.rekey-tmp
 *.db.lock

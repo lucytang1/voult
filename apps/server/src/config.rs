@@ -14,7 +14,7 @@
  * | `VOULT_ENV` | Optional | `development` / `production` | `production` | Controls dev vs prod branching (DB path, etc.). Case-insensitive. Panics on any other value. |
  * | `VOULT_LOG_LEVEL` | Optional | `debug` / `log` / `warn` / `error` (`info` aliases `log`) | `log` | Read by `crates/logger`, not by this module. Controls all server and launcher logging, including `log`-facade records from Actix, SeaORM/SQLx, and other dependencies. `RUST_LOG` is ignored. |
  * | `DATABASE_URL` | Optional | valid `sqlite://` URL | dev: `sqlite://voult.db?mode=rwc` (normalized to absolute), prod: `~/Library/Application Support/Voult/voult.db` | Panics if set but empty. |
- * | `DATABASE_KEY` | Optional | exactly 64 hex characters | per-install `db.key` (0600) beside the database | Encryption key for the SQLCipher database. Panics on invalid format. Used as SQLCipher raw-key material; no KDF is run. |
+ * | `DATABASE_KEY` | Optional | exactly 64 hex characters | per-database `<db>.key` (0600) beside the database (e.g. `voult.db.key`) | Encryption key for the SQLCipher database. Panics on invalid format. Used as SQLCipher raw-key material; no KDF is run. |
  * | `SESSION_COOKIE_KEY` | Optional | `>=64` chars | per-install `session.key` (0600) | Panics if set but <64. |
  * | `STATIC_DIR` | Optional | path | bundle probe / `../client/dist` | — |
  * | `CORS_ORIGINS` | Optional | comma-separated | `http://localhost:8081,http://127.0.0.1:8081` | — |
@@ -169,7 +169,7 @@ pub fn voult_data_dir() -> PathBuf {
 
 /// Creates the Voult data directory and restricts it to the owner (0700).
 ///
-/// Called before any secret is written (`db.key`, `session.key`), so a new
+/// Called before any secret is written (`<db>.key`, `session.key`), so a new
 /// install never has a world-readable directory even for a moment.
 pub fn ensure_private_data_dir() {
     let dir = voult_data_dir();
