@@ -1,7 +1,7 @@
 # Voult — Feature Roadmap and Security Issues
 
 **Audit date:** 2026-10-11<br>
-**Scope:** `apps/client`, `apps/server`, `apps/server/migration`, `apps/extension`, `packages/vault-core`, `launcher`
+**Scope:** `apps/client`, `apps/desktop`, `apps/server`, `apps/server/migration`, `apps/extension`, `packages/vault-core`
 **Review type:** source review and local build/test checks; not a penetration test or security certification.
 
 **Status:** `[x]` implemented and wired at the stated scope · `[~]` partial · `[ ]` not implemented.

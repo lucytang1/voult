@@ -61,18 +61,19 @@ if [[ ! -f "$SERVER_BIN" ]]; then
 fi
 echo "Server binary: $SERVER_BIN ($(file -b "$SERVER_BIN" | head -c 120))"
 
-# --- 3. Launcher build (arm64) ---
-echo "--- Building launcher (release, aarch64-apple-darwin) ---"
-pushd "$ROOT/launcher" > /dev/null
-cargo build --release --target aarch64-apple-darwin
+# --- 3. Desktop app build (arm64) ---
+echo "--- Building desktop app (release, aarch64-apple-darwin) ---"
+pushd "$ROOT/apps/desktop" > /dev/null
+rustup target add aarch64-apple-darwin 2>/dev/null || true
+cargo build --release --target aarch64-apple-darwin --bin voult-desktop
 popd > /dev/null
 
-LAUNCHER_BIN="$ROOT/launcher/target/aarch64-apple-darwin/release/launcher"
-if [[ ! -f "$LAUNCHER_BIN" ]]; then
-  echo "ERROR: launcher binary not found at $LAUNCHER_BIN"
+DESKTOP_BIN="$ROOT/apps/desktop/target/aarch64-apple-darwin/release/voult-desktop"
+if [[ ! -f "$DESKTOP_BIN" ]]; then
+  echo "ERROR: desktop binary not found at $DESKTOP_BIN"
   exit 1
 fi
-echo "Launcher binary: $LAUNCHER_BIN ($(file -b "$LAUNCHER_BIN" | head -c 120))"
+echo "Desktop binary: $DESKTOP_BIN ($(file -b "$DESKTOP_BIN" | head -c 120))"
 
 # --- 4. Stage Voult.app bundle ---
 echo "--- Staging $APP_NAME.app ---"
@@ -81,7 +82,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/dist"
 
 # Binaries
-cp "$LAUNCHER_BIN" "$APP_BUNDLE/Contents/MacOS/Voult"
+cp "$DESKTOP_BIN" "$APP_BUNDLE/Contents/MacOS/Voult"
 cp "$SERVER_BIN" "$APP_BUNDLE/Contents/MacOS/voult-server"
 chmod +x "$APP_BUNDLE/Contents/MacOS/Voult"
 chmod +x "$APP_BUNDLE/Contents/MacOS/voult-server"

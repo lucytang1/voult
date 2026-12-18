@@ -19,9 +19,48 @@ Environment variables (all optional):
 |---|---|---|
 | `VOULT_API_URL` | `http://localhost:8080/api` | Base URL of the Voult API server. |
 | `VOULT_DESKTOP_DATA_DIR` | `~/.local/share/Voult/desktop` (Linux; platform data dir elsewhere) | Per-user local storage root. |
+| `VOULT_ENV` | `production` | `development` disables server auto-start so you can run the server separately; `production` auto-starts it if nothing is listening on `127.0.0.1:8080`. |
+| `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (`info` aliases `log`), shared with the server logger. |
+
+`.env` files are loaded from the CWD, `apps/server/.env`, the repo root, and the
+per-install data dir (`~/Library/Application Support/Voult/.env` on macOS,
+`~/.local/share/Voult/.env` on Linux), keeping `VOULT_ENV`/`VOULT_LOG_LEVEL` in sync
+with the server.
 
 Linux build dependencies are the ones GPUI itself needs (clang, pkg-config, Wayland/X11
-development headers, Vulkan loader/ICD, fontconfig).
+development headers, Vulkan loader/ICD, fontconfig), plus GTK 3 and
+libayatana-appindicator3 for the menu-bar item.
+
+## Menu bar and server supervision
+
+The former standalone `launcher` crate is gone; its tray/menu-bar item now lives
+inside the desktop app (`src/menu_bar.rs`, `src/env_config.rs`) and shares the same
+process with the GPUI window:
+
+- **Menu** — Start Server / Stop Server (toggles from process + port state),
+  disabled status line (`Status: Not running`, `Starting…`,
+  `Running · pid N · 127.0.0.1:8080`, `Crashed (reason)`, `Running elsewhere · pid N`),
+  and Quit.
+- **Auto-start** — in `production` (or unset `VOULT_ENV`), launching the app starts the
+  server if nothing is listening on `127.0.0.1:8080`. With `VOULT_ENV=development`
+  auto-start is disabled and the server is left to the developer. Unlike the old
+  launcher, no browser is opened — the GPUI window is the client.
+- **Server resolution** — prefers a bundled sibling `voult-server` (or
+  `../Resources/voult-server` / `pass-manager`), then the dev build at
+  `apps/server/target/{debug,release}/pass-manager`, then falls back to
+  `cargo run --bin pass-manager` in `apps/server`.
+- **Logs** — a spawned server's stdout/stderr are appended to
+  `~/Library/Logs/Voult/server.log` (macOS) or
+  `$XDG_STATE_HOME/voult/server.log` / `~/.local/state/voult/server.log` (Linux).
+- **Lifecycle** — Quit from the menu bar or any GPUI app exit stops the spawned
+  server so no orphan process is left behind. A server already listening on 8080
+  is detected as "Running elsewhere" and Start is disabled.
+- **Platform event loop** — on Linux the libappindicator/GTK tray runs on a dedicated
+  GTK thread (GTK widgets are `!Send`) and GPUI's 500 ms main-thread watcher notices
+  Quit; on macOS the tray is created on the main thread inside GPUI's `NSApplication`
+  loop and polled by the same watcher. If no tray host is available on Linux, the app
+  logs the error and continues without the menu bar. Tray icon is
+  `assets/icons/tray.png`, marked as a template icon on macOS.
 
 ## What it does
 
@@ -155,7 +194,9 @@ KDF upgrade call → sign-out.
 | File | Role |
 |---|---|
 | `src/main.rs`, `src/lib.rs` | binary entry; library exports |
-| `src/app.rs` | root `VaultApp` entity, state machine, bootstrap, locks, session sync, autolock, job plumbing, file picker modal |
+| `src/app.rs` | root `VaultApp` entity, state machine, bootstrap, locks, session sync, autolock, menu-bar watcher/quit hook, job plumbing, file picker modal |
+| `src/menu_bar.rs` | system menu-bar/tray item, server supervisor (`Start/Stop Server`, status, crash/foreign detection), quit handling |
+| `src/env_config.rs` | `.env` loading, `VOULT_ENV`, logger initialization (shared with the server) |
 | `src/screens.rs` | landing, create/sign-up wizard, recovery interstitial, lock, recovery flow, vault chooser |
 | `src/home.rs` | three-pane home, item/folder modals, favicon cache |
 | `src/settings.rs` | Settings rail + Vault/Extension/Backup/Security sections |
@@ -179,7 +220,10 @@ Remove the patch once gpui ships a fixed `zed-async-tar`.
 
 Other direct dependencies: `gpui`, `reqwest` (blocking, rustls), `argon2`, `aes-gcm`,
 `hkdf`, `hmac`, `sha2`, `rand`, `base64`, `uuid`, `flate2`, `rusqlite` (bundled SQLite),
-`chrono`, `url`, `open`, `serde`/`serde_json`, `dirs`, `unicode-segmentation`, `anyhow`.
+`chrono`, `url`, `open`, `serde`/`serde_json`, `dirs`, `unicode-segmentation`, `anyhow`,
+`tray-icon` (with `gtk` feature, no `libxdo`), `image` (PNG decode for the tray icon),
+`dotenvy`, and the workspace `logger` crate. On Linux, `gtk 0.18` drives the
+libappindicator tray on its dedicated thread.
 
 ## Licenses
 

@@ -22,6 +22,7 @@ use gpui::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -529,7 +530,41 @@ pub struct VaultApp {
 }
 
 pub fn run() {
+    // Load `.env` (VOULT_ENV / VOULT_LOG_LEVEL) and install the shared logger
+    // before anything logs or the menu-bar server supervisor reads VOULT_ENV.
+    crate::env_config::init_logging();
+
     Application::new().with_assets(Assets).run(|cx: &mut App| {
+        // The menu-bar item and server supervisor live for the whole app.
+        // Quit from the tray, window close, or Cmd-Q must stop the spawned
+        // server, so the shutdown hook is registered at the App level (an
+        // entity-scoped `on_app_quit` is dropped when the window is removed).
+        let menu_bar = Arc::new(crate::menu_bar::MenuBar::start());
+        let menu_bar_on_quit = Arc::clone(&menu_bar);
+        cx.on_app_quit(move |_cx| {
+            menu_bar_on_quit.shutdown();
+            async {}
+        })
+        .detach();
+
+        // Main-thread watcher: refreshes the tray on macOS, notices a Quit
+        // selected on the Linux GTK thread, and quits GPUI when asked. Spawned
+        // on the App so it keeps running even if the window is closed first.
+        let menu_bar_poll = Arc::clone(&menu_bar);
+        let poll_task = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::menu_bar::POLL_INTERVAL)
+                    .await;
+                if menu_bar_poll.poll() {
+                    menu_bar_poll.shutdown();
+                    let _ = cx.update(|cx| cx.quit());
+                    break;
+                }
+            }
+        });
+        poll_task.detach();
+
         // Register the bundled Inter font(s).
         let _ = cx.text_system().add_fonts(vec![
             std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),

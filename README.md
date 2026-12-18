@@ -2,7 +2,7 @@
 
 > **Vault is the only identity.** No email, no user table — a client-generated UUID is the session principal. The server only ever sees ciphertext, KDF params, and a verifier HMAC. Master password, vault key, and plaintext never leave the device.
 
-Voult is a local-first password manager with an **Expo web client** and an **Actix-Web + SQLite API server**. Both sides are zero-knowledge. The client keeps a per-vault SQLite WASM (OPFS) intent log and IndexedDB device envelope; the server stores encrypted vault blobs with optimistic-concurrency versioning.
+Voult is a local-first password manager with an **Expo web client**, a **GPUI native desktop client**, and an **Actix-Web + SQLite API server**. All sides are zero-knowledge. The web client keeps a per-vault SQLite WASM (OPFS) intent log and IndexedDB device envelope; the desktop client keeps the same per-vault intent log in SQLite and device envelope on disk; the server stores encrypted vault blobs with optimistic-concurrency versioning.
 
 ---
 
@@ -24,9 +24,10 @@ Voult is a local-first password manager with an **Expo web client** and an **Act
 apps/client  (Expo Router, Zustand + TanStack Query, NativeWind)
   └─> SQLite WASM + OPFS (per-vault) + IndexedDB (per-vault device key) + sessionStorage lock flag
             ↕  HTTPS /api  (HttpOnly cookie `voult_session = vault_id`, withCredentials)
+apps/desktop (GPUI native client + menu-bar server supervisor → spawns server binary)
+  └─> per-vault SQLite intent log + device envelope + recovery PDF / cloud backup
 apps/server  (crate `pass-manager`, Actix-Web, SeaORM SQLite, single migration)
   └─> vault, google_token, cloud_binding, oauth_state, google_pending_token
-launcher     (macOS tray → spawns server binary)
 ```
 
 **Trust boundary:** the server stores only ciphertext, IV, salt, iterations, crypto version, wrapped vault key, and verifier. It never sees master password, vault key, or plaintext.
@@ -40,6 +41,7 @@ High-level flow: master password → PBKDF2 → HKDF(auth) = verifier (sent) + H
 | Layer | Stack |
 |---|---|
 | Client | Expo SDK 55, React 19, React Native 0.83, expo-router, Zustand 5, TanStack Query 5, Axios, NativeWind 5 (Tailwind v4), lucide-react, sqlite-wasm (OPFS) |
+| Desktop | Rust `voult-desktop` crate, GPUI 0.2, tray-icon, Argon2id / AES-GCM, rusqlite |
 | Server | Rust `pass-manager` crate, Actix-Web 4, SeaORM 2 (SQLite), cookie session store, CORS |
 | Storage | SQLite (server) + SQLite WASM OPFS + IndexedDB (client) |
 | Build | patch-package, Tailwind PostCSS, SeaORM migration |
@@ -51,10 +53,10 @@ High-level flow: master password → PBKDF2 → HKDF(auth) = verifier (sent) + H
 ```
 voult/
 ├─ apps/client/               # Expo web app (routes: /, /auth/signup, /lock, /home, /vault/*)
+├─ apps/desktop/              # GPUI desktop app + menu-bar server supervisor
 ├─ apps/server/               # Rust API (serves /api + static client bundle)
 │  └─ migration/              # vault-centric initial migration
-├─ crates/logger/             # shared Rust logger (server + launcher root files)
-├─ launcher/                  # macOS tray launcher
+├─ crates/logger/             # shared Rust logger (server + desktop app)
 ├─ AGENTS.md                  # contributor gotchas & commands
 ├─ SECURITY_AND_FEATURE_ROADMAP.md  # audited backlog
 ├─ SESSION_ARCHITECTURE_PLAN.md     # historical session design
@@ -69,7 +71,7 @@ voult/
 
 - Node 20+ / npm 10+
 - Rust stable (cargo)
-- macOS for `launcher` (optional)
+- Linux or macOS for `apps/desktop` (Linux also needs clang, pkg-config, X11/Wayland headers, and libayatana-appindicator3 for the menu bar)
 
 ### 1) Client — install & prepare WASM
 
@@ -98,6 +100,15 @@ cargo run                   # http://localhost:8080  (API at /api, serves client
 
 Build order for a full run is client `build:web` → server `cargo run`. Migrations run automatically on startup.
 
+### 4) Desktop app (optional)
+
+```sh
+cd apps/desktop
+cargo run                   # GPUI window + system menu bar (Start/Stop Server, Status, Quit)
+```
+
+See `apps/desktop/README.md` for the full feature list, local storage layout, and desktop-specific behavior.
+
 ---
 
 ## Configuration
@@ -106,8 +117,8 @@ All env vars are optional with per-install defaults. Loaded from the current dir
 
 | Var | Default | Notes |
 |---|---|---|
-| `VOULT_ENV` | `production` | `development` → DB in `apps/server/voult.db`; `production` → `~/Library/Application Support/Voult/voult.db` |
-| `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (case-insensitive; `info` aliases `log`). Controls all server and launcher logging, including Actix, SeaORM/SQLx, and other `log`-facade records through the global backend. `RUST_LOG` is ignored. |
+| `VOULT_ENV` | `production` | `development` → DB in `apps/server/voult.db`, and the desktop app does not auto-start the server; `production` → `~/Library/Application Support/Voult/voult.db`, and launching the desktop app auto-starts the local server if nothing is listening on `127.0.0.1:8080` |
+| `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (case-insensitive; `info` aliases `log`). Controls all server and desktop app logging, including Actix, SeaORM/SQLx, and other `log`-facade records through the global backend. `RUST_LOG` is ignored. |
 | `DATABASE_URL` | `sqlite://…?mode=rwc` per `VOULT_ENV` | SQLite connection string |
 | `SESSION_COOKIE_KEY` | per-install `~/Library/Application Support/Voult/session.key` (0600, 64B base64) | Must be ≥64 chars if provided, else ignored with warning |
 | `STATIC_DIR` | probe `Resources/dist` (Voult.app) then `../client/dist` | Override for custom bundle location |

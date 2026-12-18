@@ -25,7 +25,7 @@ jobs:
           targets: aarch64-apple-darwin
       # Installs + builds packages/vault-core first (its dependencies are not
       # covered by the client's `npm ci` — see scripts/build-vault-core.sh),
-      # then the client export, the server, the launcher, and the DMG.
+      # then the client export, the server, the desktop app, and the DMG.
       - name: Build Voult.app + DMG
         run: ./scripts/build-release.sh
         env:
