@@ -1,6 +1,6 @@
 # `logger`
 
-Small shared logger for the Voult server and launcher.
+Small shared logger for the Voult server and desktop app.
 
 It exposes a default `logger` instance and `Logger::create(context)` for typed
 app contexts. Every log call takes exactly two arguments: a message and
@@ -10,13 +10,13 @@ without its Sentry-specific metadata fields.
 ## Usage
 
 ```rust
-use logger::{logger, LauncherContext, Logger, Metadata, MetaValue};
+use logger::{logger, DesktopContext, Logger, Metadata, MetaValue};
 
 // Default context ("logger")
 logger.log("Starting server", Metadata::new());
 
-// Typed launcher context
-let process = Logger::create(LauncherContext::Process);
+// Typed desktop context
+let process = Logger::create(DesktopContext::Process);
 process.error(&err, Metadata::new());
 
 // Typed server context
@@ -48,12 +48,12 @@ logger.error(
 level filter is global. `Logger::create` is `const`, so a module can define:
 
 ```rust
-use logger::{LauncherContext, ServerContext};
+use logger::{DesktopContext, ServerContext};
 
 const SERVER_LOG: logger::ServerLogger =
     logger::Logger::create(ServerContext::Server);
-const PROCESS_LOG: logger::LauncherLogger =
-    logger::Logger::create(LauncherContext::Process);
+const PROCESS_LOG: logger::DesktopLogger =
+    logger::Logger::create(DesktopContext::Process);
 ```
 
 `error` accepts a string or any error type because both implement `Display`.
@@ -64,10 +64,10 @@ There are two app context types, both hardcoded:
 
 - `ServerContext` — `Server`, `Config`, `Auth`, `Vault`, `Vaults`, `Register`,
   `Lock`, `Pair`, `Session`, `Recovery`, `Favicon`, `Cloud`, `Migration`
-- `LauncherContext` — `Launcher`, `Config`, `Process`, `Tray`
+- `DesktopContext` — `Desktop`, `Config`, `Process`, `Tray`
 
-`ServerLogger` / `LauncherLogger` are type aliases for
-`Logger<ServerContext>` / `Logger<LauncherContext>`. Dependency records that
+`ServerLogger` / `DesktopLogger` are type aliases for
+`Logger<ServerContext>` / `Logger<DesktopContext>`. Dependency records that
 arrive through the `log` facade use their `log` target as the context, because
 they cannot supply a typed first-party context.
 

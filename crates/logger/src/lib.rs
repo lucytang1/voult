@@ -1,17 +1,17 @@
-//! Small shared logger for the Voult server and launcher.
+//! Small shared logger for the Voult server and desktop app.
 //! [`init`] also installs this crate as the global `log` backend, so records
 //! from Actix, SeaORM/SQLx, and other dependencies use the same filter,
 //! formatter, and stderr sink. There can only be one global backend; a
 //! pre-existing backend is reported and left in place.
 //!
 //! ```ignore
-//! use logger::{logger, LauncherContext, Logger, Metadata};
+//! use logger::{logger, DesktopContext, Logger, Metadata};
 //!
 //! // Default instance, context "logger".
 //! logger.log("Starting server", Metadata::new());
 //!
 //! // Typed app context.
-//! let process = Logger::create(LauncherContext::Process);
+//! let process = Logger::create(DesktopContext::Process);
 //! process.error(&err, Metadata::new());
 //! ```
 //!
@@ -30,7 +30,7 @@ mod metadata;
 use std::{fmt, sync::OnceLock};
 
 pub use context::{
-    DefaultContext, LauncherContext, LauncherLogger, LogContext, ServerContext, ServerLogger,
+    DefaultContext, DesktopContext, DesktopLogger, LogContext, ServerContext, ServerLogger,
 };
 pub use level::{Level, LevelFilter, ParseLevelError};
 pub use metadata::{MetaValue, Metadata};
@@ -76,7 +76,7 @@ pub struct Logger<C: LogContext> {
 
 impl<C: LogContext> Logger<C> {
     /// Create a logger from a typed context, e.g. [`ServerContext::Auth`] or
-    /// [`LauncherContext::Process`].
+    /// [`DesktopContext::Process`].
     pub const fn create(context: C) -> Self {
         Self { context }
     }

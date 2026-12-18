@@ -3,7 +3,7 @@
 //! There are two app-facing context types:
 //!
 //! - [`ServerContext`] for `apps/server` (including the migration crate)
-//! - [`LauncherContext`] for the macOS launcher
+//! - [`DesktopContext`] for `apps/desktop` (window, menu bar, server supervisor)
 //!
 //! [`DefaultContext`] backs the crate-level `logger` instance. Context values
 //! are enums rather than strings so a typo is a compile error and every log
@@ -83,23 +83,23 @@ impl LogContext for ServerContext {
     }
 }
 
-/// Every context used by the launcher process.
+/// Every context used by the desktop app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LauncherContext {
-    /// App lifecycle and browser opening.
-    Launcher,
-    /// Launcher environment configuration.
+pub enum DesktopContext {
+    /// App lifecycle and environment configuration.
+    Desktop,
+    /// Desktop environment configuration.
     Config,
     /// Server child process control: spawn, stop, health, crash detection.
     Process,
-    /// Tray menu and icon.
+    /// Menu bar item and tray icon.
     Tray,
 }
 
-impl LogContext for LauncherContext {
+impl LogContext for DesktopContext {
     fn label(self) -> &'static str {
         match self {
-            Self::Launcher => "launcher",
+            Self::Desktop => "desktop",
             Self::Config => "config",
             Self::Process => "process",
             Self::Tray => "tray",
@@ -110,8 +110,8 @@ impl LogContext for LauncherContext {
 /// Logger type used by the server and migration crates.
 pub type ServerLogger = Logger<ServerContext>;
 
-/// Logger type used by the launcher.
-pub type LauncherLogger = Logger<LauncherContext>;
+/// Logger type used by the desktop app.
+pub type DesktopLogger = Logger<DesktopContext>;
 
 #[cfg(test)]
 mod tests {
@@ -141,12 +141,12 @@ mod tests {
     }
 
     #[test]
-    fn launcher_labels_are_fixed() {
+    fn desktop_labels_are_fixed() {
         let cases = [
-            (LauncherContext::Launcher, "launcher"),
-            (LauncherContext::Config, "config"),
-            (LauncherContext::Process, "process"),
-            (LauncherContext::Tray, "tray"),
+            (DesktopContext::Desktop, "desktop"),
+            (DesktopContext::Config, "config"),
+            (DesktopContext::Process, "process"),
+            (DesktopContext::Tray, "tray"),
         ];
 
         for (context, expected) in cases {

@@ -12,7 +12,7 @@
  * | Var | Required | Allowed values | Default | Notes |
  * |-----|----------|----------------|---------|-------|
  * | `VOULT_ENV` | Optional | `development` / `production` | `production` | Controls dev vs prod branching (DB path, etc.). Case-insensitive. Panics on any other value. |
- * | `VOULT_LOG_LEVEL` | Optional | `debug` / `log` / `warn` / `error` (`info` aliases `log`) | `log` | Read by `crates/logger`, not by this module. Controls all server and launcher logging, including `log`-facade records from Actix, SeaORM/SQLx, and other dependencies. `RUST_LOG` is ignored. |
+ * | `VOULT_LOG_LEVEL` | Optional | `debug` / `log` / `warn` / `error` (`info` aliases `log`) | `log` | Read by `crates/logger`, not by this module. Controls all server and desktop app logging, including `log`-facade records from Actix, SeaORM/SQLx, and other dependencies. `RUST_LOG` is ignored. |
  * | `DATABASE_URL` | Optional | valid `sqlite://` URL | dev: `sqlite://voult.db?mode=rwc` (normalized to absolute), prod: `~/Library/Application Support/Voult/voult.db` | Panics if set but empty. |
  * | `SESSION_COOKIE_KEY` | Optional | `>=64` chars | per-install `session.key` (0600) | Panics if set but <64. |
  * | `STATIC_DIR` | Optional | path | bundle probe / `../client/dist` | — |
@@ -83,7 +83,7 @@ impl Environment {
 
 /// Load all `.env` sources in priority order without overriding shell env.
 /// 1. `CARGO_MANIFEST_DIR/.env` (dev manifest, ensures VOULT_ENV/DATABASE_URL
-///    visible when launcher spawns binary with CWD != server)
+///    visible when the desktop app spawns the binary with CWD != server)
 /// 2. CWD `.env` (`dotenvy::dotenv`)
 /// 3. Bundled `Resources/.env` + user `~/Library/Application Support/Voult/.env`
 pub fn load_dotenv() {
