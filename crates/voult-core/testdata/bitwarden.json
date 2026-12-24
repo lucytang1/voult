@@ -1,0 +1,85 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "f-1",
+      "name": "Work"
+    }
+  ],
+  "items": [
+    {
+      "id": "i1",
+      "folderId": "f-1",
+      "type": 1,
+      "name": "Git host",
+      "notes": null,
+      "favorite": false,
+      "fields": [
+        {
+          "name": "recovery",
+          "value": "abc-def",
+          "type": 1
+        }
+      ],
+      "login": {
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://git.example.com/users/sign_in"
+          },
+          {
+            "match": null,
+            "uri": "androidapp://com.example.git"
+          }
+        ],
+        "username": "ada",
+        "password": "git-pass",
+        "totp": "JBSWY3DPEHPK3PXP",
+        "fido2Credentials": [
+          {
+            "credentialId": "x"
+          }
+        ]
+      },
+      "passwordHistory": [
+        {
+          "lastUsedDate": "2025-01-01T00:00:00Z",
+          "password": "older"
+        }
+      ],
+      "deletedDate": null
+    },
+    {
+      "id": "i2",
+      "folderId": null,
+      "type": 2,
+      "name": "Door code",
+      "notes": "1234 then #",
+      "secureNote": {
+        "type": 0
+      },
+      "deletedDate": null
+    },
+    {
+      "id": "i3",
+      "folderId": null,
+      "type": 3,
+      "name": "Invented card",
+      "card": {
+        "number": "4111111111111111"
+      },
+      "deletedDate": null
+    },
+    {
+      "id": "i4",
+      "folderId": null,
+      "type": 1,
+      "name": "Binned",
+      "login": {
+        "username": "ada",
+        "password": "x"
+      },
+      "deletedDate": "2026-01-02T00:00:00Z"
+    }
+  ]
+}

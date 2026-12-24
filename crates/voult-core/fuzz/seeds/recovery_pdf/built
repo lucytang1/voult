@@ -1,0 +1,64 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 614 >>
+stream
+BT
+/F2 16 Tf
+1 0 0 1 210.00 700 Tm
+(VOULT VAULT RECOVERY) Tj
+/F1 10 Tf
+1 0 0 1 93.00 672 Tm
+(Vault: 308130f8cc2cacf6957202be7c18902b66a1e458c9c63675cc0e768488657024) Tj
+/F1 11 Tf
+1 0 0 1 273.00 650 Tm
+(Name: Home) Tj
+/F2 24 Tf
+1 0 0 1 169.20 618 Tm
+(0000-002T-B9D5-MPJT) Tj
+/F2 24 Tf
+1 0 0 1 169.20 584 Tm
+(B9D5-MPJT-B9D5-MPJT) Tj
+/F1 11 Tf
+1 0 0 1 114.60 540 Tm
+(Keep this file somewhere other than your Drive or Dropbox.) Tj
+0.45 0.45 0.45 rg
+/F1 6 Tf
+1 0 0 1 68.40 96 Tm
+(VOULT-RECOVERY-V2 vault=308130f8cc2cacf6957202be7c18902b66a1e458c9c63675cc0e768488657024 key=0000-002T-B9D5-MPJT-B9D5-MPJT-B9D5-MPJT) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Title (Voult vault recovery: Home) /Subject (VOULT-RECOVERY-V2 vault=308130f8cc2cacf6957202be7c18902b66a1e458c9c63675cc0e768488657024 key=0000-002T-B9D5-MPJT-B9D5-MPJT-B9D5-MPJT) /Creator (Voult) /Producer (Voult recovery file) /CreationDate (D:20231114221320Z) >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000257 00000 n 
+0000000352 00000 n 
+0000000452 00000 n 
+0000001117 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /Info 7 0 R >>
+startxref
+1401
+%%EOF

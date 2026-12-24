@@ -3,7 +3,13 @@
 
 mod bitwarden;
 mod csv;
+mod draft;
 mod onepassword;
+
+#[cfg(test)]
+mod tests;
+
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::items::ItemType;
 use crate::ops::Secret;
@@ -33,6 +39,7 @@ pub struct Draft {
 pub struct Parsed {
     pub drafts: Vec<Draft>,
     /// Rows left out, with a reason that never contains their content.
+    /// The number is the 1-based position among the data rows or items.
     pub skipped: Vec<(usize, SkipReason)>,
     /// Data on imported rows that Voult cannot hold yet, by kind and count.
     pub unsupported: std::collections::BTreeMap<Unsupported, usize>,
@@ -49,7 +56,9 @@ pub enum SkipReason {
     Deleted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Unsupported {
     Totp,
@@ -73,13 +82,103 @@ pub enum ImportError {
 
 pub const MAX_FILE: usize = 64 * 1024 * 1024;
 
+/// Ceiling on values in one file (JSON elements, CSV fields and rows). Each
+/// costs far more memory than the two bytes it can take in the file, and a
+/// small zip inflates to millions of them. 10,000 items need about a quarter.
+const MAX_VALUES: usize = 4_000_000;
+
 /// Works out the source from the content, never the file name.
 pub fn detect(bytes: &[u8]) -> Result<Source, ImportError> {
-    let _ = bytes;
-    todo!()
+    check_size(bytes)?;
+    if bytes.starts_with(b"PK\x03\x04") {
+        return onepassword::detect_pux(bytes);
+    }
+    let text = strip_bom(bytes);
+    match text.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => bitwarden::detect(text),
+        Some(_) => csv::detect(text),
+        None => Err(ImportError::Unrecognised),
+    }
 }
 
 pub fn parse(source: Source, bytes: &[u8]) -> Result<Parsed, ImportError> {
-    let _ = (source, bytes);
-    todo!()
+    check_size(bytes)?;
+    match source {
+        Source::ChromeCsv => csv::parse_chrome(strip_bom(bytes)),
+        Source::OnePasswordCsv => csv::parse_onepassword(strip_bom(bytes)),
+        Source::BitwardenJson => bitwarden::parse(strip_bom(bytes)),
+        Source::OnePasswordPux => onepassword::parse_pux(bytes),
+    }
+}
+
+fn check_size(bytes: &[u8]) -> Result<(), ImportError> {
+    if bytes.len() > MAX_FILE {
+        Err(ImportError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+/// Counts the bytes that start a value, before any parser allocates for them.
+/// Those inside strings count too, which no real export comes near.
+fn check_density(bytes: &[u8]) -> Result<(), ImportError> {
+    let values = bytes
+        .iter()
+        .filter(|b| matches!(b, b',' | b'\n' | b'\r' | b'[' | b'{'))
+        .count();
+    if values > MAX_VALUES {
+        Err(ImportError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// Parsed JSON whose strings are wiped on drop. `serde_json`'s own scratch
+/// buffer is out of reach; everything it hands us is not.
+struct Json(serde_json::Value);
+
+impl Json {
+    fn read(bytes: &[u8]) -> Result<Self, ImportError> {
+        check_density(bytes)?;
+        // The error is dropped: it can quote the file.
+        serde_json::from_slice(bytes)
+            .map(Self)
+            .map_err(|_| ImportError::Damaged)
+    }
+}
+
+impl Drop for Json {
+    fn drop(&mut self) {
+        // The parser's depth limit bounds this recursion.
+        fn wipe(value: &mut serde_json::Value) {
+            use serde_json::Value;
+            match value {
+                Value::String(s) => s.zeroize(),
+                Value::Array(a) => a.iter_mut().for_each(wipe),
+                Value::Object(o) => o.values_mut().for_each(wipe),
+                _ => {}
+            }
+        }
+        wipe(&mut self.0);
+    }
+}
+
+/// Joins `parts` with `separator` without leaving reallocated copies behind.
+fn join_wiped(parts: &[&str], separator: &str) -> Zeroizing<String> {
+    let size = parts
+        .iter()
+        .map(|p| p.len() + separator.len())
+        .sum::<usize>();
+    let mut out = Zeroizing::new(String::with_capacity(size));
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push_str(separator);
+        }
+        out.push_str(part);
+    }
+    out
 }

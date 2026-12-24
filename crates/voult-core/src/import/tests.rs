@@ -1,0 +1,550 @@
+use std::io::{Cursor, Write};
+
+use serde_json::json;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use super::*;
+
+const CHROME: &[u8] = include_bytes!("../../testdata/chrome.csv");
+const BITWARDEN: &[u8] = include_bytes!("../../testdata/bitwarden.json");
+const ONEPASSWORD_CSV: &[u8] = include_bytes!("../../testdata/1password.csv");
+const ONEPASSWORD_PUX: &[u8] = include_bytes!("../../testdata/1password.1pux");
+
+fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, content) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+pub(super) fn pux(data: &str) -> Vec<u8> {
+    zip_of(&[("export.data", data)])
+}
+
+fn auto(bytes: &[u8]) -> Parsed {
+    parse(detect(bytes).unwrap(), bytes).unwrap()
+}
+
+fn titles(p: &Parsed) -> Vec<&str> {
+    p.drafts.iter().map(|d| d.title.as_str()).collect()
+}
+
+fn counts(pairs: &[(Unsupported, usize)]) -> std::collections::BTreeMap<Unsupported, usize> {
+    pairs.iter().copied().collect()
+}
+
+#[test]
+fn detects_each_source_from_its_content() {
+    assert_eq!(detect(CHROME), Ok(Source::ChromeCsv));
+    assert_eq!(detect(BITWARDEN), Ok(Source::BitwardenJson));
+    assert_eq!(detect(ONEPASSWORD_CSV), Ok(Source::OnePasswordCsv));
+    assert_eq!(detect(ONEPASSWORD_PUX), Ok(Source::OnePasswordPux));
+}
+
+#[test]
+fn refuses_what_it_does_not_recognise() {
+    for bytes in [
+        &b""[..],
+        b"   \n",
+        b"hello",
+        b"a,b,c\n1,2,3\n",
+        // Bitwarden's CSV, Firefox's CSV.
+        b"folder,type,name,login_uri,login_username,login_password\n",
+        b"url,username,password,httpRealm\n",
+        br#"{"a":1}"#,
+        &[0xff, 0xfe, 0x00],
+    ] {
+        assert_eq!(detect(bytes), Err(ImportError::Unrecognised), "{bytes:?}");
+    }
+    let other = zip_of(&[("data.json", "{}")]);
+    assert_eq!(detect(&other), Err(ImportError::Unrecognised));
+    assert_eq!(
+        parse(Source::OnePasswordPux, &other),
+        Err(ImportError::Unrecognised)
+    );
+}
+
+#[test]
+fn an_encrypted_export_is_named_as_such() {
+    let bytes = br#"{"encrypted":true,"passwordProtected":true,"data":"2.x"}"#;
+    assert_eq!(detect(bytes), Err(ImportError::Encrypted));
+    assert_eq!(
+        parse(Source::BitwardenJson, bytes),
+        Err(ImportError::Encrypted)
+    );
+}
+
+#[test]
+fn damaged_and_oversized_files_fail_cleanly() {
+    assert_eq!(detect(b"{\"items\": ["), Err(ImportError::Damaged));
+    assert_eq!(detect(b"PK\x03\x04 nonsense"), Err(ImportError::Damaged));
+    assert_eq!(
+        parse(Source::OnePasswordPux, &pux("{not json")),
+        Err(ImportError::Damaged)
+    );
+    let big = vec![b'a'; MAX_FILE + 1];
+    assert_eq!(detect(&big), Err(ImportError::TooLarge));
+    assert_eq!(parse(Source::ChromeCsv, &big), Err(ImportError::TooLarge));
+}
+
+#[test]
+fn never_panics_on_truncated_or_damaged_input() {
+    let sources = [
+        Source::ChromeCsv,
+        Source::BitwardenJson,
+        Source::OnePasswordCsv,
+        Source::OnePasswordPux,
+    ];
+    for good in [CHROME, BITWARDEN, ONEPASSWORD_CSV, ONEPASSWORD_PUX] {
+        for i in 0..good.len() {
+            let mut bad = good.to_vec();
+            bad[i] ^= 0x55;
+            for input in [&bad[..], &good[..i]] {
+                let _ = detect(input);
+                for source in sources {
+                    let _ = parse(source, input);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reads_the_chrome_sample() {
+    let p = auto(CHROME);
+    assert_eq!(
+        titles(&p),
+        ["example.com", "Intranet", "Phone app", "example.org"]
+    );
+    assert_eq!(p.drafts[0].urls, ["https://www.example.com"]);
+    assert_eq!(p.drafts[0].password.expose(), "correct horse battery");
+    assert_eq!(p.drafts[1].urls, ["http://localhost:8080"]);
+    assert_eq!(p.drafts[1].password.expose(), "pa,ss\"word");
+    assert_eq!(
+        p.drafts[3].notes.expose(),
+        "Security question\nanswer: blue"
+    );
+    assert!(p.skipped.is_empty() && p.unsupported.is_empty());
+}
+
+#[test]
+fn android_and_unparsable_addresses_go_to_the_notes() {
+    let p = auto(CHROME);
+    assert!(p.drafts[2].urls.is_empty());
+    assert_eq!(
+        p.drafts[2].notes.expose(),
+        "Address: android://3f9a2c@com.example.app/"
+    );
+    let p =
+        auto(b"name,url,username,password\nA,not an address,u,p\nB,http://plain.example.com,u,p\n");
+    assert_eq!(p.drafts[0].notes.expose(), "Address: not an address");
+    assert_eq!(
+        p.drafts[1].notes.expose(),
+        "Address: http://plain.example.com"
+    );
+}
+
+#[test]
+fn handles_bom_crlf_reordered_and_extra_columns() {
+    let csv = b"\xef\xbb\xbfPASSWORD,Extra,username,url,name\r\npw,more,u,example.com,Site\r\n";
+    assert_eq!(detect(csv), Ok(Source::ChromeCsv));
+    let p = auto(csv);
+    let d = &p.drafts[0];
+    assert_eq!(
+        (d.title.as_str(), d.username.as_str(), d.password.expose()),
+        ("Site", "u", "pw")
+    );
+    assert_eq!(d.urls, ["https://example.com"]);
+    assert_eq!(p.unsupported, counts(&[(Unsupported::CustomField, 1)]));
+}
+
+#[test]
+fn bad_rows_are_skipped_with_their_number_and_no_content() {
+    let csv = b"name,url,username,password\n,,,\nshort,row\ntoo,many,a,b,c\n\xff,u,n,p\nOk,,u,p\n";
+    let p = auto(csv);
+    assert_eq!(titles(&p), ["Ok"]);
+    assert_eq!(
+        p.skipped,
+        [
+            (1, SkipReason::Empty),
+            (2, SkipReason::Malformed),
+            (3, SkipReason::Malformed),
+            (4, SkipReason::Malformed),
+        ]
+    );
+}
+
+#[test]
+fn an_untitled_row_is_named_after_its_site() {
+    let p = auto(b"name,url,username,password\n,https://a.example.com/x,u,p\n,,u,p\n");
+    assert_eq!(titles(&p), ["a.example.com", "Untitled"]);
+}
+
+#[test]
+fn reads_the_onepassword_csv_sample() {
+    let p = auto(ONEPASSWORD_CSV);
+    assert_eq!(titles(&p), ["Example Mail", "Wifi", "Bank"]);
+    assert_eq!(p.skipped, [(3, SkipReason::Deleted)]);
+    assert_eq!(p.unsupported, counts(&[(Unsupported::Totp, 1)]));
+    assert_eq!(p.drafts[0].notes.expose(), "Tags: personal, mail");
+    assert_eq!(p.drafts[1].kind, ItemType::Note);
+    assert_eq!(p.drafts[2].kind, ItemType::Login);
+    assert_eq!(p.drafts[2].urls, ["https://bank.example.co.uk"]);
+}
+
+#[test]
+fn reads_older_onepassword_csv_headers_and_vault_names() {
+    let p = auto(
+        b"\"Notes\",\"Password\",\"Title\",\"Type\",\"Website\",\"Username\",\"Vault\"\n\
+          n,p,T,Login,example.com,u,Family\n,4111,C,Credit Card,,,Family\n",
+    );
+    assert_eq!(p.drafts[0].folder.as_deref(), Some("Family"));
+    assert_eq!(p.drafts[0].urls, ["https://example.com"]);
+    assert_eq!(p.skipped, [(2, SkipReason::UnsupportedType)]);
+}
+
+#[test]
+fn reads_the_bitwarden_sample() {
+    let p = auto(BITWARDEN);
+    assert_eq!(titles(&p), ["Git host", "Door code"]);
+    let git = &p.drafts[0];
+    assert_eq!(git.urls, ["https://git.example.com"]);
+    assert_eq!(git.password.expose(), "git-pass");
+    assert_eq!(git.folder.as_deref(), Some("Work"));
+    assert_eq!(git.notes.expose(), "Address: androidapp://com.example.git");
+    assert_eq!(p.drafts[1].kind, ItemType::Note);
+    assert_eq!(p.drafts[1].folder, None);
+    assert_eq!(
+        p.skipped,
+        [(3, SkipReason::UnsupportedType), (4, SkipReason::Deleted)]
+    );
+    assert_eq!(
+        p.unsupported,
+        counts(&[
+            (Unsupported::Totp, 1),
+            (Unsupported::Passkey, 1),
+            (Unsupported::CustomField, 1),
+            (Unsupported::PasswordHistory, 1),
+        ])
+    );
+}
+
+#[test]
+fn reads_bitwarden_collections_archives_and_odd_items() {
+    let file = json!({
+        "encrypted": false,
+        "collections": [{"id": "c", "name": "Team"}],
+        "items": [
+            {"type": 1, "name": "A", "collectionIds": ["c"], "login": null,
+             "attachments": [{}, {}]},
+            {"type": 1, "name": "B", "archivedDate": "2026-01-01T00:00:00Z"},
+            "junk",
+            {"type": 1, "name": null},
+        ]
+    })
+    .to_string();
+    let p = auto(file.as_bytes());
+    assert_eq!(p.drafts[0].folder.as_deref(), Some("Team"));
+    assert_eq!(
+        p.skipped,
+        [
+            (2, SkipReason::Deleted),
+            (3, SkipReason::Malformed),
+            (4, SkipReason::Empty)
+        ]
+    );
+    assert_eq!(p.unsupported, counts(&[(Unsupported::Attachment, 2)]));
+}
+
+#[test]
+fn reads_the_1pux_sample() {
+    let p = auto(ONEPASSWORD_PUX);
+    assert_eq!(titles(&p), ["Shop", "Alarm", "Router"]);
+    let shop = &p.drafts[0];
+    assert_eq!(shop.username, "ada@example.com");
+    assert_eq!(shop.password.expose(), "shop-pass");
+    assert_eq!(
+        shop.urls,
+        ["https://shop.example.com", "https://account.example.com"]
+    );
+    assert_eq!(shop.notes.expose(), "Tags: home");
+    assert_eq!(shop.folder.as_deref(), Some("Personal"));
+    assert_eq!(p.drafts[1].kind, ItemType::Note);
+    assert_eq!(p.drafts[1].notes.expose(), "Code 0000");
+    assert_eq!(p.drafts[2].password.expose(), "router-pass");
+    assert_eq!(
+        p.skipped,
+        [(4, SkipReason::Deleted), (5, SkipReason::UnsupportedType)]
+    );
+    assert_eq!(
+        p.unsupported,
+        counts(&[
+            (Unsupported::Totp, 1),
+            (Unsupported::Attachment, 1),
+            (Unsupported::CustomField, 1),
+            (Unsupported::PasswordHistory, 1),
+        ])
+    );
+}
+
+#[test]
+fn reads_wrapped_and_trashed_1pux_items() {
+    let data = json!({"accounts": [{"vaults": [{"attrs": {"name": "V"}, "items": [
+        {"item": {"categoryUuid": "001", "overview": {"title": "Wrapped"}}},
+        {"categoryUuid": "001", "trashed": true},
+        {"file": {"attrs": {}}},
+        {"overview": {"title": "no category"}},
+    ]}]}]})
+    .to_string();
+    let p = parse(Source::OnePasswordPux, &pux(&data)).unwrap();
+    assert_eq!(titles(&p), ["Wrapped"]);
+    assert_eq!(
+        p.skipped,
+        [
+            (2, SkipReason::Deleted),
+            (3, SkipReason::UnsupportedType),
+            (4, SkipReason::Malformed)
+        ]
+    );
+}
+
+#[test]
+fn only_export_data_is_read_from_the_archive() {
+    let file = zip_of(&[
+        ("../../etc/passwd", "root"),
+        ("export.data", r#"{"accounts":[]}"#),
+    ]);
+    assert_eq!(auto(&file), Parsed::default());
+}
+
+#[test]
+fn debug_output_hides_secrets() {
+    let p = format!("{:?}", auto(CHROME));
+    assert!(!p.contains("correct horse") && !p.contains("Security question"));
+}
+
+// -- 500 items from each source ----------------------------------------------
+
+const N: usize = 500;
+
+/// Every tenth entry is one that is left out.
+fn kept() -> usize {
+    N - N / 10
+}
+
+fn check_500(bytes: &[u8], source: Source, left_out: SkipReason, totp: usize) {
+    assert_eq!(detect(bytes), Ok(source));
+    let p = parse(source, bytes).unwrap();
+    assert_eq!(p.drafts.len(), kept(), "{source:?}");
+    assert_eq!(p.skipped.len(), N / 10);
+    assert!(
+        p.skipped
+            .iter()
+            .all(|(row, r)| row % 10 == 0 && *r == left_out)
+    );
+    assert_eq!(
+        p.unsupported.get(&Unsupported::Totp).copied().unwrap_or(0),
+        totp
+    );
+    let last = &p.drafts[p.drafts.len() - 1];
+    assert_eq!(last.username, "user499");
+    assert_eq!(last.password.expose(), "pw-499");
+    assert_eq!(last.urls, ["https://site499.example.com"]);
+}
+
+fn url(i: usize) -> String {
+    format!("https://site{i}.example.com/login")
+}
+
+#[test]
+fn imports_500_chrome_rows() {
+    let mut csv = String::from("name,url,username,password,note\r\n");
+    for i in 1..=N {
+        if i % 10 == 0 {
+            csv.push_str("broken,row\r\n");
+        } else {
+            csv.push_str(&format!("Site {i},{},user{i},pw-{i},\r\n", url(i)));
+        }
+    }
+    check_500(csv.as_bytes(), Source::ChromeCsv, SkipReason::Malformed, 0);
+}
+
+#[test]
+fn imports_500_onepassword_rows() {
+    let mut csv =
+        String::from("Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes\n");
+    for i in 1..=N {
+        let archived = i % 10 == 0;
+        let otp = if i % 5 == 1 { "otpauth://totp/x" } else { "" };
+        csv.push_str(&format!(
+            "Site {i},{},user{i},pw-{i},{otp},false,{archived},,\n",
+            url(i)
+        ));
+    }
+    check_500(
+        csv.as_bytes(),
+        Source::OnePasswordCsv,
+        SkipReason::Deleted,
+        100,
+    );
+}
+
+#[test]
+fn imports_500_bitwarden_items() {
+    let items: Vec<_> = (1..=N)
+        .map(|i| {
+            json!({
+                "type": if i % 10 == 0 { 3 } else { 1 },
+                "name": format!("Site {i}"),
+                "login": {
+                    "uris": [{"uri": url(i)}],
+                    "username": format!("user{i}"),
+                    "password": format!("pw-{i}"),
+                    "totp": (i % 5 == 1).then_some("JBSWY3DPEHPK3PXP"),
+                },
+            })
+        })
+        .collect();
+    let file = json!({"encrypted": false, "folders": [], "items": items}).to_string();
+    check_500(
+        file.as_bytes(),
+        Source::BitwardenJson,
+        SkipReason::UnsupportedType,
+        100,
+    );
+}
+
+#[test]
+fn imports_500_1pux_items() {
+    let items: Vec<_> = (1..=N)
+        .map(|i| {
+            let totp = if i % 5 == 1 { "otpauth://totp/x" } else { "" };
+            json!({
+                "categoryUuid": "001",
+                "state": if i % 10 == 0 { "archived" } else { "active" },
+                "details": {
+                    "loginFields": [
+                        {"designation": "username", "value": format!("user{i}")},
+                        {"designation": "password", "value": format!("pw-{i}")},
+                    ],
+                    "sections": [{"fields": [{"value": {"totp": totp}}]}],
+                },
+                "overview": {"title": format!("Site {i}"), "url": url(i)},
+            })
+        })
+        .collect();
+    let data = json!({"accounts": [{"vaults": [{"attrs": {"name": "Personal"}, "items": items}]}]});
+    check_500(
+        &pux(&data.to_string()),
+        Source::OnePasswordPux,
+        SkipReason::Deleted,
+        100,
+    );
+}
+
+// -- review findings ---------------------------------------------------------
+
+#[test]
+fn an_unterminated_quote_is_damage_not_a_silently_swallowed_tail() {
+    let csv = b"name,url,username,password,note\nA,a.example.com,u,p,\"oops\n\
+                B,b.example.com,u2,p2,\nC,c.example.com,u3,p3,\n";
+    assert_eq!(parse(Source::ChromeCsv, csv), Err(ImportError::Damaged));
+    // Quotes that the reader takes literally are not damage.
+    let p = auto(b"name,url,username,password\nA,a.example.com,5\" pipe,\"p\"\"q\"\n");
+    assert_eq!(p.drafts[0].username, "5\" pipe");
+    assert_eq!(p.drafts[0].password.expose(), "p\"q");
+    // A closing quote followed by more text, then another field.
+    let p = auto(b"name,url,username,password\nA,a.example.com,\"a\"b\"c,pw\n");
+    assert_eq!(p.drafts[0].password.expose(), "pw");
+}
+
+#[test]
+fn an_email_or_mailto_address_never_becomes_a_site() {
+    let p = auto(
+        b"name,url,username,password\nA,mailto:ada@example.com,u,p\n\
+          B,ada@example.com,u,p\nC,https://ada@example.org/x,u,p\nD,example.net/@ada,u,p\n",
+    );
+    assert!(p.drafts[0].urls.is_empty() && p.drafts[1].urls.is_empty());
+    assert_eq!(
+        p.drafts[0].notes.expose(),
+        "Address: mailto:ada@example.com"
+    );
+    assert_eq!(p.drafts[2].urls, ["https://example.org"]);
+    assert_eq!(p.drafts[3].urls, ["https://example.net"]);
+}
+
+#[test]
+fn a_file_of_millions_of_tiny_values_is_refused_before_it_is_built() {
+    let json = format!("{{\"accounts\":[],\"x\":[{}1]}}", "1,".repeat(5_000_000));
+    assert_eq!(
+        parse(Source::OnePasswordPux, &pux(&json)),
+        Err(ImportError::TooLarge)
+    );
+    let bitwarden = format!("{{\"items\":[{}1]}}", "1,".repeat(5_000_000));
+    assert_eq!(detect(bitwarden.as_bytes()), Err(ImportError::TooLarge));
+    let rows = format!("name,url,username,password\n{}", "a\n".repeat(5_000_000));
+    assert_eq!(
+        parse(Source::ChromeCsv, rows.as_bytes()),
+        Err(ImportError::TooLarge)
+    );
+}
+
+#[test]
+fn undesignated_1pux_login_fields_are_counted_not_dropped() {
+    let data = json!({"accounts": [{"vaults": [{"items": [{
+        "categoryUuid": "001",
+        "overview": {"title": "T"},
+        "details": {"loginFields": [
+            {"designation": "username", "value": "u", "fieldType": "T"},
+            {"designation": "password", "value": "p", "fieldType": "P"},
+            {"designation": "", "value": "4321", "fieldType": "P", "name": "pin"},
+            {"designation": "", "value": "acme", "fieldType": "T", "name": "tenant"},
+            {"designation": "", "value": "", "fieldType": "T"},
+            {"designation": "", "value": "✓", "fieldType": "C", "name": "remember"},
+            {"designation": "", "value": "Sign in", "fieldType": "B"},
+        ]},
+    }]}]}]})
+    .to_string();
+    let p = parse(Source::OnePasswordPux, &pux(&data)).unwrap();
+    assert_eq!(p.unsupported, counts(&[(Unsupported::CustomField, 2)]));
+}
+
+#[test]
+fn a_row_with_a_secret_or_an_address_is_never_taken_for_empty_or_a_note() {
+    let p = auto(b"name,url,username,password\n,a.example.com,,\n");
+    assert_eq!(titles(&p), ["a.example.com"]);
+    let p = auto(
+        b"Title,Url,Username,Password,OTPAuth,Notes\n\
+          A,,,pw,,n\nB,,,,otpauth://totp/x,n\nC,,u,,,n\nD,a.example.com,,,,n\n",
+    );
+    assert!(p.drafts.iter().all(|d| d.kind == ItemType::Login));
+    assert_eq!(p.drafts.len(), 4);
+}
+
+#[test]
+fn a_repeated_column_keeps_the_first_and_counts_the_second() {
+    let p = auto(b"name,url,username,password,password\nA,,u,first,second\n");
+    assert_eq!(p.drafts[0].password.expose(), "first");
+    assert_eq!(p.unsupported, counts(&[(Unsupported::CustomField, 1)]));
+}
+
+#[test]
+fn every_1pux_deleted_state_is_left_out_and_a_document_is_counted() {
+    let data = json!({"accounts": [{"vaults": [{"items": [
+        {"categoryUuid": "001", "state": "deleted", "overview": {"title": "a"}},
+        {"categoryUuid": "001", "state": "trashed", "overview": {"title": "b"}},
+        {"categoryUuid": "001", "overview": {"title": "c"},
+         "details": {"documentAttributes": {"fileName": "f"}}},
+    ]}]}]})
+    .to_string();
+    let p = parse(Source::OnePasswordPux, &pux(&data)).unwrap();
+    assert_eq!(
+        p.skipped,
+        [(1, SkipReason::Deleted), (2, SkipReason::Deleted)]
+    );
+    assert_eq!(p.unsupported, counts(&[(Unsupported::Attachment, 1)]));
+}

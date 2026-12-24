@@ -1,9 +1,13 @@
 //! Item, folder and sign-in rules, ported from `packages/vault-core/src/schema.ts`.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::fold::Item;
 use crate::ids::ItemId;
+use crate::matching::{Rank, canonical_origin, rank, trim};
+use crate::ops::Value;
 
 pub const TITLE: &str = "title";
 pub const TYPE: &str = "type";
@@ -44,69 +48,226 @@ pub struct SsoSignIn {
     pub account: String,
 }
 
+/// Longest account kept, in characters.
+pub const MAX_ACCOUNT: usize = 320;
+
 /// Strips control characters, collapses whitespace, enforces 1..=48 characters.
 /// Used for vault, folder and computer names.
 pub fn normalize_name(input: &str) -> Option<String> {
-    let _ = input;
-    todo!()
+    // Controls go first, so a tab or newline joins its neighbours.
+    let visible: String = input.chars().filter(|c| !c.is_control()).collect();
+    let words: Vec<&str> = visible
+        .split(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let name = words.join(" ");
+    (1..=MAX_NAME)
+        .contains(&name.chars().count())
+        .then_some(name)
 }
 
 /// Case-insensitive comparison key for an account.
 pub fn normalize_account(account: &str) -> String {
-    let _ = account;
-    todo!()
+    trim(account).to_lowercase()
 }
 
-/// Adds a sign-in method unless it is already there (ignoring case).
+/// Adds a sign-in method unless it is already there (ignoring case). The account
+/// is trimmed; one longer than [`MAX_ACCOUNT`] is not added.
 pub fn upsert_sso(existing: &[SsoSignIn], new: SsoSignIn) -> Vec<SsoSignIn> {
-    let _ = (existing, new);
-    todo!()
+    let mut all = existing.to_vec();
+    let account = trim(&new.account);
+    let key = normalize_account(account);
+    let known = all
+        .iter()
+        .any(|s| s.provider == new.provider && normalize_account(&s.account) == key);
+    if !known && account.chars().count() <= MAX_ACCOUNT {
+        all.push(SsoSignIn {
+            provider: new.provider,
+            account: account.to_owned(),
+        });
+    }
+    all
 }
+
+/// Domains where a provider's accounts live, subdomains included. Narrow on
+/// purpose: `google.com` would claim every Google property.
+const ACCOUNT_DOMAINS: [(&str, SsoProvider); 8] = [
+    ("github.com", SsoProvider::Github),
+    ("gmail.com", SsoProvider::Google),
+    ("googlemail.com", SsoProvider::Google),
+    ("mail.google.com", SsoProvider::Google),
+    ("outlook.com", SsoProvider::Microsoft),
+    ("hotmail.com", SsoProvider::Microsoft),
+    ("live.com", SsoProvider::Microsoft),
+    ("icloud.com", SsoProvider::Apple),
+];
 
 /// The provider whose accounts live on this origin (`github.com` → GitHub).
 pub fn provider_of_origin(origin: &str) -> Option<SsoProvider> {
-    let _ = origin;
-    todo!()
+    let origin = canonical_origin(origin)?;
+    let authority = origin.split_once("://")?.1;
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host);
+    ACCOUNT_DOMAINS.into_iter().find_map(|(domain, provider)| {
+        let rest = host.strip_suffix(domain)?;
+        (rest.is_empty() || rest.ends_with('.')).then_some(provider)
+    })
 }
 
-/// Every account the vault knows for one provider, in first-seen order.
-pub fn sso_accounts<'a>(items: impl Iterator<Item = &'a Item>, provider: SsoProvider) -> Vec<String> {
-    let _ = (items.count(), provider);
-    todo!()
+/// Every account the vault knows for one provider, in first-seen order. Items in
+/// the trash are not offered.
+pub fn sso_accounts<'a>(
+    items: impl Iterator<Item = &'a Item>,
+    provider: SsoProvider,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut accounts = Vec::new();
+    for item in items.filter(|item| !item.trashed) {
+        let username = item.text(USERNAME);
+        // A method that names no account still belongs to the item's identity.
+        let by_method = item.sso().iter().filter(|s| s.provider == provider);
+        let by_method = by_method.map(|s| {
+            if s.is_provider_only() {
+                username
+            } else {
+                &s.account
+            }
+        });
+        // A plain `github.com` login holding a handle *is* that GitHub account.
+        let by_address = item
+            .urls()
+            .iter()
+            .any(|url| provider_of_origin(url) == Some(provider))
+            .then_some(username);
+        for account in by_method.chain(by_address).map(str::trim) {
+            if !account.is_empty() && seen.insert(normalize_account(account)) {
+                accounts.push(account.to_owned());
+            }
+        }
+    }
+    accounts
 }
 
 /// The login a newly captured sign-in belongs to: same exact origin and account.
+/// Items in the trash never take a capture.
 pub fn find_for_account<'a>(
     items: impl Iterator<Item = (&'a ItemId, &'a Item)>,
     origin: &str,
     account: &str,
 ) -> Option<ItemId> {
-    let _ = (items.count(), origin, account);
-    todo!()
+    let origin = canonical_origin(origin)?;
+    let account = normalize_account(account);
+    // An unknown account is nobody's: it must not join another unnamed item.
+    if account.is_empty() {
+        return None;
+    }
+    items
+        .filter(|(_, item)| !item.trashed && item.item_type() == ItemType::Login)
+        .find(|(_, item)| {
+            normalize_account(item.text(USERNAME)) == account
+                && rank(item.urls(), &origin) == Some(Rank::Exact)
+        })
+        .map(|(id, _)| *id)
 }
 
 /// An `http(s)` icon URL that is safe to store, or `None`.
 pub fn sanitize_favicon(raw: &str) -> Option<String> {
-    let _ = raw;
-    todo!()
+    let url = raw.trim();
+    // Only remote icons: no `javascript:`, `data:`, or relative addresses.
+    let (scheme, rest) = url.split_once("://")?;
+    let remote = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let safe = remote
+        && url.len() <= 2048
+        && !rest.is_empty()
+        && !rest.starts_with('/')
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control());
+    safe.then(|| url.to_owned())
+}
+
+impl SsoProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Github => "GitHub",
+            Self::Apple => "Apple",
+            Self::Microsoft => "Microsoft",
+            Self::Custom => "SSO",
+        }
+    }
+}
+
+impl SsoSignIn {
+    /// "Sign in with GitHub", account unknown. Show the provider, never a blank.
+    pub fn is_provider_only(&self) -> bool {
+        trim(&self.account).is_empty()
+    }
 }
 
 /// Typed reads of an item's current fields.
 impl Item {
+    /// A text, secret or note field; empty when absent or of another kind.
     pub fn text(&self, field: &str) -> &str {
-        let _ = field;
-        todo!()
+        match self.value(field) {
+            Some(Value::Text(text)) => text,
+            Some(Value::Secret(secret) | Value::Note(secret)) => secret.expose(),
+            _ => "",
+        }
     }
+    /// Anything but `note` is a login.
     pub fn item_type(&self) -> ItemType {
-        todo!()
+        match self.text(TYPE) {
+            "note" => ItemType::Note,
+            _ => ItemType::Login,
+        }
     }
     pub fn urls(&self) -> &[String] {
-        todo!()
+        match self.value(URLS) {
+            Some(Value::UrlList(urls)) => urls,
+            _ => &[],
+        }
     }
     pub fn sso(&self) -> &[SsoSignIn] {
-        todo!()
+        match self.value(SSO) {
+            Some(Value::SsoList(sso)) => sso,
+            _ => &[],
+        }
     }
     pub fn has_password(&self) -> bool {
-        todo!()
+        !self.text(PASSWORD).is_empty()
+    }
+    /// The account line of a list row: the username, else the accounts of the
+    /// sign-in methods, else "Sign in with ..". Empty when there is none.
+    pub fn identity(&self) -> String {
+        let username = self.text(USERNAME);
+        if !username.is_empty() {
+            return username.to_owned();
+        }
+        let named: Vec<&str> = self
+            .sso()
+            .iter()
+            .filter(|s| !s.is_provider_only())
+            .map(|s| s.account.as_str())
+            .collect();
+        if !named.is_empty() {
+            return named.join(" · ");
+        }
+        let mut providers: Vec<&str> = Vec::new();
+        for sign_in in self.sso() {
+            if !providers.contains(&sign_in.provider.label()) {
+                providers.push(sign_in.provider.label());
+            }
+        }
+        if providers.is_empty() {
+            return String::new();
+        }
+        format!("Sign in with {}", providers.join(", "))
+    }
+    fn value(&self, field: &str) -> Option<&Value> {
+        // `first`, not `Field::value`: an empty history must not panic.
+        Some(&self.fields.get(field)?.writes.first()?.value)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,85 @@
+[package]
+name = "voult-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+voult-core = { path = "..", features = ["testkit"] }
+flate2 = "1"
+postcard = { version = "1", features = ["alloc"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# Its own workspace, so the root's members and profiles stay untouched.
+[workspace]
+
+[profile.release]
+debug = "line-tables-only"
+
+
+[[bin]]
+name = "frame_parse"
+path = "fuzz_targets/frame_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pack_decode"
+path = "fuzz_targets/pack_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ops_decode"
+path = "fuzz_targets/ops_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "member_insert"
+path = "fuzz_targets/member_insert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_pdf"
+path = "fuzz_targets/recovery_pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_bitwarden"
+path = "fuzz_targets/import_bitwarden.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_1pux"
+path = "fuzz_targets/import_1pux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_1password_csv"
+path = "fuzz_targets/import_1password_csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_chrome_csv"
+path = "fuzz_targets/import_chrome_csv.rs"
+test = false
+doc = false
+bench = false
