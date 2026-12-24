@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" width="760" height="330" role="img" aria-label="The password or the recovery file opens the computer key, which opens the vault key, which opens the vault" font-family="Inter, system-ui, 'Ubuntu Sans', Ubuntu, 'Segoe UI', sans-serif">
+<title>The password or the recovery file opens the computer key, which opens the vault key, which opens the vault</title>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#D89AC6"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#A3A9B4"/></marker><marker id="d" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#FF8F8F"/></marker></defs>
+<rect width="760" height="330" rx="12" fill="#0C0B13"/>
+<rect x="20" y="40" width="170" height="64" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="105.0" y="69.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Master password</text>
+<text x="105.0" y="86.0" fill="#F2F4F7" font-size="12" text-anchor="middle">in your head</text>
+<rect x="20" y="200" width="170" height="64" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="105.0" y="229.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Recovery file</text>
+<text x="105.0" y="246.0" fill="#F2F4F7" font-size="12" text-anchor="middle">a PDF you keep</text>
+<rect x="300" y="120" width="150" height="64" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="375.0" y="149.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Computer&#x27;s key</text>
+<text x="375.0" y="166.0" fill="#A3A9B4" font-size="12" text-anchor="middle">different on each</text>
+<rect x="500" y="120" width="110" height="64" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="555.0" y="149.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Vault key</text>
+<text x="555.0" y="166.0" fill="#A3A9B4" font-size="12" text-anchor="middle">shared</text>
+<rect x="660" y="120" width="80" height="64" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="700.0" y="149.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Vault</text>
+<text x="700.0" y="166.0" fill="#A3A9B4" font-size="12" text-anchor="middle">logins</text>
+<polyline points="190,72 375,72 375,118" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="200" y="62" fill="#A3A9B4" font-size="12" text-anchor="start">slow scrambling, about</text>
+<text x="200" y="92" fill="#A3A9B4" font-size="12" text-anchor="start">256 MB of memory a guess</text>
+<polyline points="190,220 375,220 375,186" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="200" y="212" fill="#A3A9B4" font-size="12" text-anchor="start">opens it directly</text>
+<polyline points="450,152 498,152" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="610,152 658,152" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="190,250 555,250 555,186" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="200" y="272" fill="#A3A9B4" font-size="12" text-anchor="start">also opens it from Drive, if every computer is gone</text>
+<text x="20" y="310" fill="#F2F4F7" font-size="12.5" text-anchor="start">The password alone never opens anything in Drive. It only works on a computer you have already allowed.</text>
+</svg>

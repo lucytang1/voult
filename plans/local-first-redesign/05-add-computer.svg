@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 610" width="760" height="610" role="img" aria-label="Adding a computer: both screens show the same number, you click Allow on the old one, then type the master password on the new one" font-family="Inter, system-ui, 'Ubuntu Sans', Ubuntu, 'Segoe UI', sans-serif">
+<title>Adding a computer: both screens show the same number, you click Allow on the old one, then type the master password on the new one</title>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#D89AC6"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#A3A9B4"/></marker><marker id="d" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#FF8F8F"/></marker></defs>
+<rect width="760" height="610" rx="12" fill="#0C0B13"/>
+<polyline points="125,66 125,592" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<rect x="20" y="16" width="210" height="50" rx="8" fill="#1F1B24" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="125.0" y="38.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">New computer</text>
+<text x="125.0" y="55.0" fill="#A3A9B4" font-size="12" text-anchor="middle">no vault yet</text>
+<polyline points="380,66 380,592" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<rect x="275" y="16" width="210" height="50" rx="8" fill="#1F1B24" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="380.0" y="38.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Drive or Dropbox</text>
+<text x="380.0" y="55.0" fill="#A3A9B4" font-size="12" text-anchor="middle">passes messages</text>
+<polyline points="635,66 635,592" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<rect x="530" y="16" width="210" height="50" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="635.0" y="38.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Old computer</text>
+<text x="635.0" y="55.0" fill="#F2F4F7" font-size="12" text-anchor="middle">unlocked</text>
+<polyline points="127,106 377,106" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="203.4" y="85" width="98.2" height="17" fill="#0C0B13"/>
+<text x="252.5" y="98" fill="#F2F4F7" font-size="12" text-anchor="middle">1  you sign in</text>
+<polyline points="127,150 632,150" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="315.15" y="129" width="129.7" height="17" fill="#0C0B13"/>
+<text x="380" y="142" fill="#F2F4F7" font-size="12" text-anchor="middle">2  &quot;I want to join&quot;</text>
+<polyline points="633,190 128,190" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="220.65" y="169" width="318.7" height="17" fill="#0C0B13"/>
+<text x="380" y="182" fill="#F2F4F7" font-size="12" text-anchor="middle">3  each side sends a random value and public keys</text>
+<polyline points="128,190 632,190" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="20" y="214" width="210" height="150" rx="8" fill="#160D1B" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="125" y="240" fill="#A3A9B4" font-size="12" text-anchor="middle">Joining your vault</text>
+<text x="125" y="278" fill="#F2F4F7" font-size="26" text-anchor="middle" font-weight="600">482 913</text>
+<rect x="530" y="214" width="210" height="150" rx="8" fill="#160D1B" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="635" y="240" fill="#A3A9B4" font-size="12" text-anchor="middle">A computer wants to join</text>
+<text x="635" y="278" fill="#F2F4F7" font-size="26" text-anchor="middle" font-weight="600">482 913</text>
+<text x="125" y="308" fill="#A3A9B4" font-size="12" text-anchor="middle">Check that your other</text>
+<text x="125" y="325" fill="#A3A9B4" font-size="12" text-anchor="middle">computer shows this number.</text>
+<text x="635" y="302" fill="#A3A9B4" font-size="12" text-anchor="middle">Does it show this number?</text>
+<rect x="546" y="320" width="72" height="30" rx="8" fill="#3F072C" stroke="#D89AC6" stroke-width="1.2"/>
+<text x="582" y="340" fill="#F2F4F7" font-size="12.5" text-anchor="middle" font-weight="600">Allow</text>
+<rect x="626" y="320" width="102" height="30" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="677" y="340" fill="#F2F4F7" font-size="12.5" text-anchor="middle">Don&#x27;t allow</text>
+<rect x="315.15" y="268" width="129.7" height="17" fill="#0C0B13"/>
+<text x="380" y="281" fill="#F2F4F7" font-size="12" text-anchor="middle">4  you compare them</text>
+<rect x="327.75" y="288" width="104.5" height="17" fill="#0C0B13"/>
+<text x="380" y="301" fill="#F2F4F7" font-size="12" text-anchor="middle">and click Allow</text>
+<polyline points="633,408 128,408" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="182.85" y="387" width="394.3" height="17" fill="#0C0B13"/>
+<text x="380" y="400" fill="#F2F4F7" font-size="12" text-anchor="middle">5  the vault key, sealed so only the new computer can open it</text>
+<rect x="20" y="430" width="210" height="84" rx="8" fill="#160D1B" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="125" y="455" fill="#F2F4F7" font-size="12.5" text-anchor="middle" font-weight="600">6  Master password</text>
+<rect x="40" y="468" width="170" height="30" rx="8" fill="#1F1B24" stroke="#D89AC6" stroke-width="1.2"/>
+<text x="52" y="488" fill="#F2F4F7" font-size="13" text-anchor="start">••••••••••••</text>
+<rect x="244" y="450" width="220" height="42" rx="8" fill="#0C0B13" stroke="#0C0B13" stroke-width="1.2"/>
+<text x="250" y="466" fill="#A3A9B4" font-size="12" text-anchor="start">Checked against the vault. Until this</text>
+<text x="250" y="483" fill="#A3A9B4" font-size="12" text-anchor="start">succeeds, nothing is saved here.</text>
+<rect x="20" y="540" width="210" height="46" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="125.0" y="568.0" fill="#F2F4F7" font-size="13.5" text-anchor="middle" font-weight="600">Vault ready</text>
+<polyline points="125,514 125,538" fill="none" stroke="#D89AC6" stroke-width="1.6" marker-end="url(#a)"/>
+</svg>
