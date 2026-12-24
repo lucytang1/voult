@@ -1,6 +1,7 @@
 //! Chrome and 1Password CSV. Columns are found by header name, so their order
 //! does not matter. Neither product documents translated headers, so only the
-//! English ones are recognised.
+//! English ones are recognised. Other managers use nearly the same names; their
+//! files are refused rather than read with data dropped or misfiled.
 
 use super::draft::Entry;
 use super::{ImportError, Parsed, SkipReason, Source, Unsupported, check_density};
@@ -101,37 +102,65 @@ fn ends_inside_quotes(bytes: &[u8]) -> bool {
     quoted
 }
 
+/// Columns Chrome never writes: LastPass (`grouping`, `fav`), Proton Pass
+/// (`type`) and NordPass (`cardnumber`) otherwise look like its export.
+const NOT_CHROME: [&str; 4] = ["grouping", "fav", "type", "cardnumber"];
+
+/// Columns of which every 1Password export has at least one. Safari, KeePassXC
+/// and Dashlane also write a title, address, username and password, but none
+/// of these.
+const ONEPASSWORD_ONLY: [&str; 9] = [
+    "favorite",
+    "archived",
+    "tags",
+    "type",
+    "vault",
+    "website",
+    "urls",
+    "login url",
+    "one-time password",
+];
+
+/// Which product wrote a file with this header row.
+fn source_of(header: &::csv::ByteRecord) -> Option<Source> {
+    let has = |name: &str| {
+        header
+            .iter()
+            .any(|h| h.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let any = |names: &[&str]| names.iter().any(|name| has(name));
+    if !(has("username") && has("password")) {
+        None
+    } else if has("name") && has("url") {
+        (!any(&NOT_CHROME)).then_some(Source::ChromeCsv)
+    } else if has("title")
+        && any(&["url", "urls", "website", "login url"])
+        && any(&ONEPASSWORD_ONLY)
+    {
+        Some(Source::OnePasswordCsv)
+    } else {
+        None
+    }
+}
+
 pub(super) fn detect(bytes: &[u8]) -> Result<Source, ImportError> {
     check_density(bytes)?;
     let mut header = ::csv::ByteRecord::new();
     if !matches!(reader(bytes).read_byte_record(&mut header), Ok(true)) {
         return Err(ImportError::Unrecognised);
     }
-    let has = |name: &str| {
-        header
-            .iter()
-            .any(|h| h.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
-    };
-    if !(has("username") && has("password")) {
-        Err(ImportError::Unrecognised)
-    } else if has("name") && has("url") {
-        Ok(Source::ChromeCsv)
-    } else if has("title") && (has("url") || has("urls") || has("website") || has("login url")) {
-        Ok(Source::OnePasswordCsv)
-    } else {
-        Err(ImportError::Unrecognised)
-    }
+    source_of(&header).ok_or(ImportError::Unrecognised)
 }
 
 pub(super) fn parse_chrome(bytes: &[u8]) -> Result<Parsed, ImportError> {
-    parse(bytes, false)
+    parse(bytes, Source::ChromeCsv)
 }
 
 pub(super) fn parse_onepassword(bytes: &[u8]) -> Result<Parsed, ImportError> {
-    parse(bytes, true)
+    parse(bytes, Source::OnePasswordCsv)
 }
 
-fn parse(bytes: &[u8], onepassword: bool) -> Result<Parsed, ImportError> {
+fn parse(bytes: &[u8], source: Source) -> Result<Parsed, ImportError> {
     check_density(bytes)?;
     if ends_inside_quotes(bytes) {
         return Err(ImportError::Damaged);
@@ -143,13 +172,12 @@ fn parse(bytes: &[u8], onepassword: bool) -> Result<Parsed, ImportError> {
             .read_byte_record(record)
             .map_err(|_| ImportError::Damaged)
     };
-    if !next(&mut record)? {
+    // The caller names the source, so the header is checked again here.
+    if !next(&mut record)? || source_of(&record) != Some(source) {
         return Err(ImportError::Unrecognised);
     }
     let columns = Columns::new(&record);
-    if columns.password.is_none() || columns.title.is_none() {
-        return Err(ImportError::Unrecognised);
-    }
+    let onepassword = source == Source::OnePasswordCsv;
 
     let mut parsed = Parsed::default();
     let mut row = 0;

@@ -8,6 +8,18 @@ use crate::items::ItemType;
 use crate::matching::canonical_origin;
 use crate::ops::Secret;
 
+/// Longest fields taken, in characters. Together they keep one item well inside
+/// the 1 MiB frame limit, even at four bytes a character.
+const MAX_NOTES: usize = 100_000;
+/// Title and username.
+const MAX_LINE: usize = 1_000;
+const MAX_PASSWORD: usize = 10_000;
+/// Addresses past this many are kept in the notes.
+const MAX_URLS: usize = 50;
+/// Longest host part of an address, in bytes. A DNS name is at most 253, and
+/// encoding a huge one as punycode costs time quadratic in its length.
+const MAX_AUTHORITY: usize = 1_024;
+
 /// One entry, borrowing from the parsed file.
 pub(super) struct Entry<'a> {
     pub kind: ItemType,
@@ -72,7 +84,11 @@ impl Parsed {
             match web_origin(raw) {
                 Some(origin) => {
                     if seen.insert(origin.clone()) {
-                        urls.push(origin);
+                        if urls.len() < MAX_URLS {
+                            urls.push(origin);
+                        } else {
+                            rejected.push(raw);
+                        }
                     }
                 }
                 None => rejected.push(raw),
@@ -88,6 +104,17 @@ impl Parsed {
         }
         .to_owned();
 
+        // The notes are measured with what was added to them.
+        let notes = notes(entry.notes, &rejected, &entry.tags);
+        let longer = |text: &str, max| text.chars().nth(max).is_some();
+        if longer(&title, MAX_LINE)
+            || longer(entry.username, MAX_LINE)
+            || longer(entry.password, MAX_PASSWORD)
+            || longer(notes.expose(), MAX_NOTES)
+        {
+            return self.skip(row, SkipReason::TooLarge);
+        }
+
         for (kind, n) in entry.unsupported {
             let total = self.unsupported.entry(kind).or_default();
             *total = total.saturating_add(n);
@@ -98,7 +125,7 @@ impl Parsed {
             username: entry.username.to_owned(),
             password: Secret::new(entry.password),
             urls,
-            notes: notes(entry.notes, &rejected, &entry.tags),
+            notes,
             folder: entry
                 .folder
                 .map(str::trim)
@@ -124,6 +151,14 @@ fn web_origin(raw: &str) -> Option<String> {
                 return None;
             }
         }
+    }
+    let rest = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let authority = rest
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\', '?', '#'])
+        .next()?;
+    if authority.len() > MAX_AUTHORITY {
+        return None;
     }
     canonical_origin(raw)
 }

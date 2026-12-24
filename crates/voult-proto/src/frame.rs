@@ -19,7 +19,10 @@ pub enum FrameError {
 }
 
 /// Reads one message; `None` when the other side closed between messages.
-pub fn read<T: DeserializeOwned>(from: &mut impl Read, max: usize) -> Result<Option<T>, FrameError> {
+pub fn read<T: DeserializeOwned>(
+    from: &mut impl Read,
+    max: usize,
+) -> Result<Option<T>, FrameError> {
     let mut len = [0; 4];
     match from.read_exact(&mut len) {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -32,7 +35,9 @@ pub fn read<T: DeserializeOwned>(from: &mut impl Read, max: usize) -> Result<Opt
     let mut body = Zeroizing::new(vec![0; len]);
     from.read_exact(&mut body)?;
     // The parser's own error can quote input, so it is dropped.
-    serde_json::from_slice(&body).map(Some).map_err(|_| FrameError::Malformed)
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|_| FrameError::Malformed)
 }
 
 pub fn write<T: Serialize>(to: &mut impl Write, message: &T) -> Result<(), FrameError> {
@@ -48,6 +53,7 @@ pub fn write<T: Serialize>(to: &mut impl Write, message: &T) -> Result<(), Frame
 pub mod client {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use super::*;
     use crate::{Hello, HelloReply, PROTOCOL, Role};
@@ -61,9 +67,20 @@ pub mod client {
     pub fn connect(role: Role) -> Result<UnixStream, FrameError> {
         let path = socket_path().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let mut stream = UnixStream::connect(path)?;
-        write(&mut stream, &Hello { protocol: PROTOCOL, role })?;
+        // A daemon that hangs must not hang its clients too.
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write(
+            &mut stream,
+            &Hello {
+                protocol: PROTOCOL,
+                role,
+            },
+        )?;
         match read::<HelloReply>(&mut stream, MAX_BROWSER)? {
-            Some(hello) if hello.protocol == PROTOCOL => Ok(stream),
+            Some(hello) if hello.protocol == PROTOCOL => {
+                stream.set_read_timeout(None)?;
+                Ok(stream)
+            }
             _ => Err(FrameError::Malformed),
         }
     }

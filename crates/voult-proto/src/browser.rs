@@ -20,29 +20,76 @@ pub enum Request {
     /// First message on every connection. `secret` is random and belongs to one
     /// browser profile; the daemon stores only its hash. An unknown secret asks
     /// the user "Allow Chrome to use Voult?".
-    Connect { secret: Text, browser: String },
+    Connect {
+        secret: Text,
+        browser: String,
+    },
     /// Allowed in any state.
     State,
     /// Opens the unlock window; answers when unlocked or dismissed.
     RequestUnlock,
-    LoginsFor { origin: String },
-    Fill { item: ItemId, origin: String },
-    LinkOrigin { item: ItemId, origin: String },
-    Search { text: String, page: u32 },
-    Reveal { item: ItemId, field: String },
+    LoginsFor {
+        origin: String,
+    },
+    Fill {
+        item: ItemId,
+        origin: String,
+    },
+    LinkOrigin {
+        item: ItemId,
+        origin: String,
+    },
+    Search {
+        text: String,
+        page: u32,
+    },
+    Reveal {
+        item: ItemId,
+        field: String,
+    },
     /// What to offer after a sign-in: save, update, or nothing.
-    CheckLogin { origin: String, username: String, password: Text },
-    Save { origin: String, username: String, password: Text, title: Option<String>, folder: Option<String>, favicon: Option<String> },
-    Update { item: ItemId, origin: String, password: Text },
+    CheckLogin {
+        origin: String,
+        username: String,
+        password: Text,
+    },
+    Save {
+        origin: String,
+        username: String,
+        password: Text,
+        title: Option<String>,
+        folder: Option<String>,
+        favicon: Option<String>,
+    },
+    Update {
+        item: ItemId,
+        origin: String,
+        password: Text,
+    },
     /// What to offer after "Continue with X".
-    CheckSso { origin: String, provider: SsoProvider },
-    SaveSso { origin: String, provider: SsoProvider, account: String, folder: Option<String>, favicon: Option<String> },
+    CheckSso {
+        origin: String,
+        provider: SsoProvider,
+    },
+    SaveSso {
+        origin: String,
+        provider: SsoProvider,
+        account: String,
+        folder: Option<String>,
+        favicon: Option<String>,
+    },
     /// Never offer to save on this site.
-    Never { origin: String },
+    Never {
+        origin: String,
+    },
     Folders,
-    Generate { options: Options },
+    Generate {
+        options: Options,
+    },
     /// See `app::Request::Copied`.
-    Copied { text: Text },
+    Copied {
+        text: Text,
+    },
     OpenApp,
     Lock,
 }
@@ -51,14 +98,29 @@ pub enum Request {
 #[serde(tag = "is", content = "with", rename_all = "snake_case")]
 pub enum Reply {
     Done,
-    State { state: State, clear_clipboard_seconds: u32 },
+    State {
+        state: State,
+        clear_clipboard_seconds: u32,
+    },
     Logins(Vec<Login>),
-    Credentials { username: String, password: Text },
-    Search { items: Vec<Login>, more: bool },
+    Credentials {
+        username: String,
+        password: Text,
+    },
+    Search {
+        items: Vec<Login>,
+        more: bool,
+    },
     Secret(Text),
     SaveOffer(SaveOffer),
-    SsoOffer { offer: bool, accounts: Vec<String> },
-    Folders { folders: Vec<FolderRow>, default: Option<String> },
+    SsoOffer {
+        offer: bool,
+        accounts: Vec<String>,
+    },
+    Folders {
+        folders: Vec<FolderRow>,
+        default: Option<String>,
+    },
     Id(ItemId),
 }
 

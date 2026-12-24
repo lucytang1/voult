@@ -140,7 +140,7 @@ pub fn sso_accounts<'a>(
             .iter()
             .any(|url| provider_of_origin(url) == Some(provider))
             .then_some(username);
-        for account in by_method.chain(by_address).map(str::trim) {
+        for account in by_method.chain(by_address).map(trim) {
             if !account.is_empty() && seen.insert(normalize_account(account)) {
                 accounts.push(account.to_owned());
             }

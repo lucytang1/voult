@@ -6692,6 +6692,7 @@ name = "voult-app"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "gpui",
  "gpui-component",
@@ -6708,6 +6709,7 @@ name = "voult-cli"
 version = "0.2.0"
 dependencies = [
  "rpassword",
+ "serde",
  "serde_json",
  "voult-core",
  "voult-proto",
@@ -6756,6 +6758,7 @@ dependencies = [
 name = "voult-store"
 version = "0.2.0"
 dependencies = [
+ "logger",
  "postcard",
  "rusqlite",
  "serde",

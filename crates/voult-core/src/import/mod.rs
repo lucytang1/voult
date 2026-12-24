@@ -54,6 +54,8 @@ pub enum SkipReason {
     UnsupportedType,
     /// In the other app's trash or archive.
     Deleted,
+    /// A field is longer than an item may hold: it would not fit in one frame.
+    TooLarge,
 }
 
 #[derive(

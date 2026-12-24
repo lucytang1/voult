@@ -15,7 +15,7 @@ mod frame;
 mod text;
 
 pub use frame::{FrameError, MAX_APP, MAX_BROWSER, client, read, write};
-pub use text::Text;
+pub use text::{Bytes, Text};
 
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,13 @@ pub enum Event {
     JoinRequest(app::JoinPrompt),
     /// The join prompt was answered, expired or withdrawn.
     JoinRequestGone,
+    /// Progress on the computer that is joining; `None` when it ended.
+    Joining {
+        progress: Option<app::Joining>,
+    },
     BrowserRequest(app::BrowserPrompt),
+    /// The browser prompt was answered or expired.
+    BrowserRequestGone,
     BrowserApproved,
     /// Something the user should be told once.
     Notice(app::Notice),
@@ -103,4 +109,51 @@ pub enum Code {
     Busy,
     Storage,
     Internal,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app::{BrowserPrompt, JoinFailure, JoinPrompt, Joining, Notice, SyncStatus};
+
+    /// Serde refuses some shapes in tagged enums only at run time.
+    #[test]
+    fn every_event_survives_the_wire() {
+        let reason = JoinFailure::Mismatch;
+        for event in [
+            Event::Locked,
+            Event::Unlocked,
+            Event::VaultChanged,
+            Event::SyncStatus(SyncStatus::default()),
+            Event::JoinRequest(JoinPrompt {
+                session: "s".into(),
+                device_name: "Laptop".into(),
+                number: "123456".into(),
+                expires_ms: 1,
+            }),
+            Event::JoinRequestGone,
+            Event::Joining { progress: None },
+            Event::Joining {
+                progress: Some(Joining::Failed { reason }),
+            },
+            Event::BrowserRequest(BrowserPrompt {
+                browser: "b".into(),
+                name: "Chrome".into(),
+            }),
+            Event::BrowserRequestGone,
+            Event::BrowserApproved,
+            Event::Notice(Notice::RemovedHere),
+        ] {
+            let mut wire = Vec::new();
+            write(
+                &mut wire,
+                &ServerMessage::<app::Reply>::Event(event.clone()),
+            )
+            .unwrap();
+            match read(&mut wire.as_slice(), MAX_BROWSER).unwrap() {
+                Some(ServerMessage::<app::Reply>::Event(back)) => assert_eq!(back, event),
+                other => panic!("{event:?} became {other:?}"),
+            }
+        }
+    }
 }

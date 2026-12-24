@@ -518,8 +518,8 @@ fn a_row_with_a_secret_or_an_address_is_never_taken_for_empty_or_a_note() {
     let p = auto(b"name,url,username,password\n,a.example.com,,\n");
     assert_eq!(titles(&p), ["a.example.com"]);
     let p = auto(
-        b"Title,Url,Username,Password,OTPAuth,Notes\n\
-          A,,,pw,,n\nB,,,,otpauth://totp/x,n\nC,,u,,,n\nD,a.example.com,,,,n\n",
+        b"Title,Url,Username,Password,OTPAuth,Archived,Notes\n\
+          A,,,pw,,,n\nB,,,,otpauth://totp/x,,n\nC,,u,,,,n\nD,a.example.com,,,,,n\n",
     );
     assert!(p.drafts.iter().all(|d| d.kind == ItemType::Login));
     assert_eq!(p.drafts.len(), 4);
@@ -547,4 +547,130 @@ fn every_1pux_deleted_state_is_left_out_and_a_document_is_counted() {
         [(1, SkipReason::Deleted), (2, SkipReason::Deleted)]
     );
     assert_eq!(p.unsupported, counts(&[(Unsupported::Attachment, 1)]));
+}
+
+// -- headers close to the ones we read ----------------------------------------
+
+#[test]
+fn chrome_edge_and_brave_headers_are_read() {
+    // Edge and Brave write Chrome's columns; older versions have no note.
+    for header in [
+        "name,url,username,password,note",
+        "name,url,username,password",
+    ] {
+        let note = if header.ends_with("note") { ",n" } else { "" };
+        let csv = format!("{header}\nSite,https://a.example.com/,u,p{note}\n");
+        let p = auto(csv.as_bytes());
+        assert_eq!(titles(&p), ["Site"], "{header}");
+        assert!(p.unsupported.is_empty());
+    }
+}
+
+#[test]
+fn other_managers_headers_are_unrecognised() {
+    for header in [
+        // LastPass, current and older.
+        "url,username,password,totp,extra,name,grouping,fav",
+        "url,username,password,extra,name,grouping,fav",
+        // Firefox.
+        r#""url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged""#,
+        // Safari and Apple Passwords.
+        "Title,URL,Username,Password,Notes,OTPAuth",
+        // KeePassXC.
+        r#""Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created""#,
+        // Proton Pass, NordPass, Dashlane, Bitwarden's CSV.
+        "type,name,url,email,username,password,note,totp,createTime,modifyTime,vault",
+        "name,url,username,password,note,cardholdername,cardnumber,cvc,expirydate",
+        "username,username2,username3,title,password,note,url,category,otpSecret",
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp",
+    ] {
+        let csv = format!("{header}\n");
+        assert_eq!(
+            detect(csv.as_bytes()),
+            Err(ImportError::Unrecognised),
+            "{header}"
+        );
+        // Naming the source does not get it read either.
+        for source in [Source::ChromeCsv, Source::OnePasswordCsv] {
+            assert_eq!(
+                parse(source, csv.as_bytes()),
+                Err(ImportError::Unrecognised),
+                "{header}"
+            );
+        }
+    }
+}
+
+// -- size limits --------------------------------------------------------------
+
+fn one_row(title: &str, user: &str, password: &str, notes: &str) -> Parsed {
+    let csv = format!("name,url,username,password,note\n{title},,{user},{password},{notes}\n");
+    parse(Source::ChromeCsv, csv.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_row_too_big_for_one_frame_is_skipped_as_too_large() {
+    // Characters, not bytes.
+    let n = |len| "é".repeat(len);
+    let p = one_row(&n(1_000), &n(1_000), &n(10_000), &n(100_000));
+    assert_eq!((p.drafts.len(), p.skipped.len()), (1, 0));
+    for p in [
+        one_row(&n(1_001), "u", "p", ""),
+        one_row("t", &n(1_001), "p", ""),
+        one_row("t", "u", &n(10_001), ""),
+        one_row("t", "u", "p", &n(100_001)),
+    ] {
+        assert!(p.drafts.is_empty());
+        assert_eq!(p.skipped, [(1, SkipReason::TooLarge)]);
+    }
+}
+
+#[test]
+fn what_is_added_to_the_notes_counts_towards_their_limit() {
+    let data = json!({"accounts": [{"vaults": [{"items": [{
+        "categoryUuid": "001",
+        "overview": {"title": "T", "tags": ["home"]},
+        "details": {
+            "notesPlain": "n".repeat(100_000),
+            "sections": [{"fields": [{"value": {"totp": "x"}}]}],
+        },
+    }]}]}]})
+    .to_string();
+    let p = parse(Source::OnePasswordPux, &pux(&data)).unwrap();
+    assert_eq!(p.skipped, [(1, SkipReason::TooLarge)]);
+    // Nothing is counted for a row that is not imported.
+    assert!(p.unsupported.is_empty());
+}
+
+#[test]
+fn addresses_past_the_fiftieth_go_to_the_notes() {
+    let uris: Vec<_> = (1..=52)
+        .map(|i| json!({"uri": format!("https://s{i}.example.com/")}))
+        .collect();
+    let file = json!({"items": [{"type": 1, "name": "A", "login": {"uris": uris}}]}).to_string();
+    let p = auto(file.as_bytes());
+    assert_eq!(p.drafts[0].urls.len(), 50);
+    assert_eq!(p.drafts[0].urls[49], "https://s50.example.com");
+    assert_eq!(
+        p.drafts[0].notes.expose(),
+        "Address: https://s51.example.com/\nAddress: https://s52.example.com/"
+    );
+}
+
+#[test]
+fn an_impossibly_long_host_is_not_an_address() {
+    let host = "é".repeat(2_000);
+    for url in [host.clone(), format!("https:////{host}/x")] {
+        let p = one_row_with_url(&url);
+        assert!(p.drafts[0].urls.is_empty());
+        assert_eq!(p.drafts[0].notes.expose(), format!("Address: {url}"));
+    }
+    // A long path is an ordinary address.
+    let p = one_row_with_url(&format!("https://a.example.com/{host}"));
+    assert_eq!(p.drafts[0].urls, ["https://a.example.com"]);
+}
+
+fn one_row_with_url(url: &str) -> Parsed {
+    let csv = format!("name,url,username,password\nA,{url},u,p\n");
+    auto(csv.as_bytes())
 }

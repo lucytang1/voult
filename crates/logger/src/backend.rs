@@ -14,14 +14,19 @@ struct LogBackend;
 
 impl log::Log for LogBackend {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        enabled(map_level(metadata.level()))
+        let level = if chatty(metadata.target()) {
+            demote(metadata.level())
+        } else {
+            map_level(metadata.level())
+        };
+        enabled(level)
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let level = map_level(record.level());
-        if !enabled(level) {
+        if !log::Log::enabled(self, record.metadata()) {
             return;
         }
+        let level = map_level(record.level());
 
         // External records have no first-party context, so use the `log`
         // target (module path) as the context. This is the one place where a
@@ -52,6 +57,30 @@ impl log::Log for LogBackend {
     }
 
     fn flush(&self) {}
+}
+
+/// Desktop libraries that log thousands of routine lines at `info`.
+fn chatty(target: &str) -> bool {
+    [
+        "zbus",
+        "tracing",
+        "wgpu",
+        "naga",
+        "gpui",
+        "blade",
+        "cosmic_text",
+        "swarm_discovery",
+    ]
+    .iter()
+    .any(|name| target.starts_with(name))
+}
+
+/// Their `info` lines only count as debug output.
+fn demote(level: log::Level) -> Level {
+    match level {
+        log::Level::Info => Level::Debug,
+        other => map_level(other),
+    }
 }
 
 fn map_level(level: log::Level) -> Level {

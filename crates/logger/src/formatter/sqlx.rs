@@ -216,7 +216,6 @@ mod tests {
         let metadata: Vec<_> = query
             .metadata
             .iter()
-            .map(|(key, value)| (key, value))
             .collect();
         assert_eq!(metadata.len(), 3);
         assert!(matches!(

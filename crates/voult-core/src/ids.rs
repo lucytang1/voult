@@ -58,14 +58,26 @@ macro_rules! id {
     };
 }
 
-id!(/// SHA-256 of a frame's exact bytes.
-    FrameHash, 32);
-id!(/// Hash of the genesis frame. All zeros inside genesis itself.
-    VaultId, 32);
-id!(/// A signer: a computer, or a recovery key. Hash of its public keys.
-    PrincipalId, 32);
-id!(/// Commitment to an epoch key: anyone who opens a sealed key can check it.
-    EpochId, 32);
+id!(
+    /// SHA-256 of a frame's exact bytes.
+    FrameHash,
+    32
+);
+id!(
+    /// Hash of the genesis frame. All zeros inside genesis itself.
+    VaultId,
+    32
+);
+id!(
+    /// A signer: a computer, or a recovery key. Hash of its public keys.
+    PrincipalId,
+    32
+);
+id!(
+    /// Commitment to an epoch key: anyone who opens a sealed key can check it.
+    EpochId,
+    32
+);
 id!(ItemId, 16);
 id!(FolderId, 16);
 

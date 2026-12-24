@@ -209,6 +209,15 @@ fn sso_accounts_uses_the_identity_of_a_method_that_names_none() {
 }
 
 #[test]
+fn sso_accounts_trims_like_javascript_does() {
+    let items = [
+        login("\u{feff}", "https://github.com"),
+        login("\u{feff}octocat\u{a0}", "https://github.com"),
+    ];
+    assert_eq!(sso_accounts(items.iter(), Github), ["octocat"]);
+}
+
+#[test]
 fn sso_accounts_skips_the_trash() {
     let mut gone = login("old", "https://github.com");
     gone.trashed = true;
