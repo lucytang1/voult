@@ -1,0 +1,13 @@
+[package]
+name = "voult-proto"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Messages between the Voult daemon and its clients"
+
+[dependencies]
+voult-core = { path = "../voult-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9"
+thiserror = "2"

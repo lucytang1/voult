@@ -8125,6 +8125,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "voult-proto"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "voult-core",
+ "zeroize",
+]
+
+[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
