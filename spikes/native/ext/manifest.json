@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Voult native spike",
+  "version": "0.0.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqov4xT3HKWrQO6WjyJSYKARRRuwIe89gbHWzhYKVQKLm273kUv7gxx7mT1N1tceYP44zhJTiXOPgx2cD6HrA71LUhDljyRvcqdKFtLe15uSS4z8VxF4u+wF/NOYWxPGYbjvDbLtZdBYtbSoWfeAX/PJEebpqtOS2BsgRjAY5HO9DophFLUmZp9fGWltyqdzFiipQr/D9g0PVqo7z6NGbuIjuablLtRCMEmMa5GLp9FQeWuyQDcwv8HEOZZS+0Liw6us4OF1gEtj7eQ5ZZU2p3IxYpbr6uGGXmoJv35Mx6de5UXrlYC6C4ruszZdLSKNrw424zQOms8KgDGvT5lYwwQIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "sw.js" }
+}

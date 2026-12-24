@@ -1,6 +1,6 @@
 # Voult local-first redesign
 
-**Status:** design agreed in discussion on 2026-12-24, not yet implemented.
+**Status:** design agreed on 2026-12-24. Implementation in progress on `feat/local-first-redesign`; M0 results are in section 14.
 **Replaces:** the localhost server + Expo web app architecture. Where this plan and `AGENTS.md`, `apps/client/architecture.md`, `apps/client/conflict-resolution.md` or `SESSION_ARCHITECTURE_PLAN.md` disagree, this plan wins.
 **Scope:** daemon, storage, sync, device trust, recovery, GPUI app, tray, Chrome extension.
 
@@ -259,9 +259,9 @@ Versions checked on crates.io on 2026-12-24.
 | Memory hygiene | `zeroize`, `region` (page locking) |
 | Encoding | `postcard` for frames, `serde_json` for IPC |
 | Storage | `rusqlite` 0.44, bundled SQLite |
-| Local network | `iroh` 1.7 (`presets::Minimal`, relays disabled), `iroh-mdns-address-lookup` 0.6 |
+| Local network | `iroh` 1.7 (`presets::Minimal`, relays disabled), `swarm-discovery` 0.6 behind our own iroh address lookup (see M0 results) |
 | HTTP | `reqwest` 0.13 |
-| UI | `gpui` 0.3 + `gpui_platform` 0.3, `gpui-component` 1.1 (pins `gpui =0.3.0`) |
+| UI | `gpui` 0.3 + `gpui_platform` 0.3 with its `wayland` and `x11` features, `gpui-component` 1.1 (pins `gpui =0.3.0`) |
 | Tray on Linux | `ksni` 0.3 (pure D-Bus; removes the GTK/libappindicator dependency of `launcher/`) |
 | Desktop signals | `zbus` 6 |
 | Site matching | `psl` 2.1 |
@@ -473,6 +473,7 @@ Local edits always succeed immediately. Sync never blocks the UI.
 ### 8.1 Local network
 
 - iroh endpoint with relays disabled, mDNS discovery, protocol `voult/sync/1`.
+- The endpoint binds only to local-network addresses and is rebuilt when they change. mDNS is sent on every local interface, IPv4 only. (M0: with the defaults, discovery fails when the local network is not the default route, and some packets leave through the gateway.)
 - A connection is accepted only from a current member's `net` key, checked on accept and on dial.
 - Each side sends its heads. For heads the other knows, it sends everything that is not an ancestor. Duplicates are dropped by hash.
 - New frames are pushed to connected peers at once.
@@ -609,7 +610,7 @@ Screens: Items, Trash, Devices, Settings, first run. Settings covers locking, ma
 
 ### 11.2 Focus on Wayland
 
-A Wayland app cannot raise itself without a recent click or an activation token, and native messaging does not provide one. GNOME's default `smart` mode (`org.gnome.desktop.wm.preferences focus-new-windows`) does focus **newly created** windows. So unlock and prompt windows are always created fresh, never raised from an existing hidden window. If the window is not focused within 500 ms, a system notification is shown; clicking it opens the prompt.
+A Wayland app cannot raise itself without a recent click or an activation token, and native messaging does not provide one. GNOME's default `smart` mode (`org.gnome.desktop.wm.preferences focus-new-windows`) does focus **newly created** windows. So unlock and prompt windows are always created fresh, never raised from an existing hidden window. If the window is not focused within 1 s, a system notification is shown, and withdrawn if the window is focused after all. Clicking it opens a fresh prompt with the `ActivationToken` the notification service sends; without the token, GNOME's `strict` focus mode refuses focus.
 
 ### 11.3 Visual design
 
@@ -633,7 +634,7 @@ Inter is bundled from the existing font files under its OFL licence. Animations 
 
 ### 11.5 Clipboard
 
-Copied secrets are cleared after 30 s if the clipboard still holds them, and on lock. Clipboard history tools may keep a copy; Settings says so.
+Copied secrets are cleared after 30 s if the clipboard still holds them, and on lock. The daemon does this for the app and the extension, because on Wayland a program without focus cannot change the clipboard: it uses the X11 clipboard that GNOME bridges, or `ext-data-control` where the desktop offers it. Clipboard history tools may keep a copy; Settings says so.
 
 ### 11.6 Import and export
 
@@ -711,6 +712,22 @@ Throwaway code in `spikes/`, deleted at the end. Record the results in this file
 | Two computers, or a computer and a VM, over iroh with relays disabled | Found and connected within 5 s; no traffic to outside hosts in a packet capture | Replace discovery with standard DNS-SD, keeping the same protocol |
 
 KDE Plasma is checked in a VM for the unlock window and tray.
+
+#### M0 results
+
+Measured 2026-12-24 on Ubuntu 26.04, GNOME 50.1, Ryzen with Radeon 740M, in a private headless GNOME session (`scripts/test-desktop`) and in two KVM guests (`scripts/test-lan`). Each result was measured again by a second agent that tried to disprove it. The prototypes are in git history at the commit "M0 prototypes"; the lessons are in `docs/notes/`.
+
+| Prototype | Result | Numbers |
+|---|---|---|
+| GPUI | **Pass** | Frames 16.67 ms median, 16.97 ms p95, 18.6 ms worst while scrolling 1,000 rows with accessibility on. Key to painted frame 1.7 ms median, 2.4 ms worst. Orca's log shows it announcing "Master password, password text", rows by name, and the button, and never the typed characters |
+| Extension to unlock window | **Pass**, 20 of 20 in every mode | Click to focused and fully open, Chrome 157, release: 358 ms median, 482 ms worst; from cold 422 / 456 ms |
+| iroh without relays | **Pass with a changed discovery setup** | 0.87 s median, 0.96 s worst on a plain network. The published mDNS crate finds nothing when the local network is not the default route or there is no gateway. With every interface listed and IPv4 only: 0.89 s median, 0.97 s worst, no packets off the local link |
+| Drive | **Not run** | Needs the Google OAuth client from section 8.2. The sync code is built against the `Mailbox` trait and a folder first |
+| KDE Plasma VM | **Not run** | Left for the user |
+
+Not verified by M0: a person looking at a real display, Orca by ear, fractional scaling, real Wi-Fi with multicast filtering.
+
+What changed in this plan because of M0: 4.2 (discovery crate, GPUI features), 8.1 (binding and interfaces), 11.2 (1 s, activation token), 11.5 (who clears the clipboard). Also: a list must not have a selected row before it has focus, or Orca reads the list first when the window opens; the project pins Rust 1.100 because `gpui-macros` needs it.
 
 ### M1. Core
 

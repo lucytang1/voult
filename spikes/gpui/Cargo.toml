@@ -6,5 +6,6 @@ publish = false
 
 [dependencies]
 gpui = "0.3"
-gpui_platform = "0.3"
+# The platform crate has no windowing backend unless asked for one.
+gpui_platform = { version = "0.3", features = ["wayland"] }
 gpui-component = "1.1"

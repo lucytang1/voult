@@ -88,6 +88,13 @@ class Desktop:
         # The overview opens at login and swallows input until it is dismissed.
         self.eval("Main.overview.hide()")
         self.wait(lambda: self.eval("Main.overview.visible") is False, 10)
+        # move() passes through the top-left corner, which would toggle the overview.
+        self.eval("Main.layoutManager.hotCorners.forEach(c => c && c.destroy());"
+                  "Main.layoutManager.hotCorners = []; true")
+        # Events sent while the virtual devices are being created are lost.
+        self.key("shift")
+        self.move(self.size[0] / 2, self.size[1] / 2)
+        time.sleep(0.2)
         return self
 
     def __exit__(self, *_):
