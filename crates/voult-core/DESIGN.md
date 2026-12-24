@@ -182,6 +182,7 @@ Budget: 20,000 frames load, decrypt and fold in under 500 ms in a release build.
 
 ## 9. What a hostile party can still do
 
+- A computer that was removed can still remove others, if its frames reach them: it writes a `Remove` that pretends not to have seen its own removal, and plan rule 5 lets removals win on both sides. It never gets back in and gains no data, but it can shut the user's computers out until the recovery file is used. After a "Take back control" with everything seen, its old-dated frames have no effect any more. The app must therefore tell the user, when a computer is removed because it was stolen, to also sign it out of Drive or Dropbox.
 - A current member can flood the log or hand out junk key copies. It could read and copy everything anyway; removing it stops new data, but its old frames stay.
 - Someone with a stolen recovery file, access to the mailbox **and** the situation that the user's only remaining computer was itself added by that same file, can contest its replacement. The two look identical to any observer. Nobody gains authority from it: at worst the user's computer reports that it was removed, keeps its data, and the user starts a new vault from an export.
 - A computer that wrote under a new epoch and was removed before it saw a concurrently added computer can leave data that no remaining computer can read. The recovery file current at that time can.
