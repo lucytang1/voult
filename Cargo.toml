@@ -1,0 +1,20 @@
+# Voult workspace. The old server and launcher keep their own workspaces until
+# they are removed (plan section 13).
+[workspace]
+resolver = "3"
+members = ["crates/*", "spikes/*"]
+exclude = ["apps/server", "launcher"]
+
+# Debug info for a GPUI build runs to many gigabytes. Keep line numbers for our
+# own code only, and nothing for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 4
