@@ -2,7 +2,7 @@
 # they are removed (plan section 13).
 [workspace]
 resolver = "3"
-members = ["crates/*", "spikes/*"]
+members = ["crates/*"]
 exclude = ["apps/server", "launcher"]
 
 # Debug info for a GPUI build runs to many gigabytes. Keep line numbers for our
