@@ -1,0 +1,16 @@
+[package]
+name = "voult-cli"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Developer and test tool for the Voult daemon"
+
+[[bin]]
+name = "voult-cli"
+path = "src/main.rs"
+
+[dependencies]
+voult-core = { path = "../voult-core" }
+voult-proto = { path = "../voult-proto" }
+serde_json = "1"
+rpassword = "7"

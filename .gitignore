@@ -6,4 +6,5 @@
 voult.db
 *.dmg
 *.tar.gz
-plans__pycache__/
+plans
+__pycache__/
