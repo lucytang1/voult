@@ -62,3 +62,7 @@ Idle: `org.gnome.Mutter.IdleMonitor` `AddIdleWatch` on GNOME; `ext-idle-notify-v
 
 `Connect { secret }`: the daemon looks up `SHA-256("voult/1/browser" ‖ secret)`. Unknown: raise `BrowserRequest`, answer `NeedsApproval`, and after approval send `BrowserApproved`. One prompt at a time, at most three refusals in 10 minutes. The secret must be at least 32 characters.
 Approving needs the vault to be unlocked. Every other browser request checks approval again, so removing a browser takes effect at once.
+
+## 8. Clipboard
+
+Plan 11.5. `Copied { text }` keeps only a SHA-256 of the text. After the configured time, and on lock, the daemon reads the clipboard and replaces it with empty text if the hash still matches. A newer `Copied` replaces the timer. On GNOME this goes through the X11 clipboard (`x11rb`, `DISPLAY`), which mutter keeps in step with Wayland's; where the compositor offers `ext_data_control_manager_v1`, that is used first. If neither exists, log it once. The offer must not contain the secret, and must stay up long enough for the compositor's clipboard keeper to pick up the empty text.

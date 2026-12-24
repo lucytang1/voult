@@ -31,6 +31,7 @@ use std::{fmt, sync::OnceLock};
 
 pub use context::{
     DefaultContext, LauncherContext, LauncherLogger, LogContext, ServerContext, ServerLogger,
+    VoultContext, VoultLogger,
 };
 pub use level::{Level, LevelFilter, ParseLevelError};
 pub use metadata::{MetaValue, Metadata};

@@ -107,6 +107,53 @@ impl LogContext for LauncherContext {
     }
 }
 
+/// Every context used by the Voult daemon and its clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoultContext {
+    /// Daemon lifecycle and process hardening.
+    Daemon,
+    /// Client connections and roles.
+    Socket,
+    /// Creating, unlocking, locking, passwords, recovery.
+    Vault,
+    /// Idle, sleep and screen-lock signals.
+    Lock,
+    /// Files and the database.
+    Store,
+    /// Exchange with other computers, whatever the route.
+    Sync,
+    /// Drive and Dropbox.
+    Mailbox,
+    /// Adding computers.
+    Join,
+    /// Extension, native host, approvals.
+    Browser,
+    /// The GPUI app.
+    App,
+    Tray,
+}
+
+impl LogContext for VoultContext {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Socket => "socket",
+            Self::Vault => "vault",
+            Self::Lock => "lock",
+            Self::Store => "store",
+            Self::Sync => "sync",
+            Self::Mailbox => "mailbox",
+            Self::Join => "join",
+            Self::Browser => "browser",
+            Self::App => "app",
+            Self::Tray => "tray",
+        }
+    }
+}
+
+/// Logger type used by the daemon and its clients.
+pub type VoultLogger = Logger<VoultContext>;
+
 /// Logger type used by the server and migration crates.
 pub type ServerLogger = Logger<ServerContext>;
 

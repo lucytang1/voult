@@ -41,6 +41,8 @@ pub enum Request {
     Never { origin: String },
     Folders,
     Generate { options: Options },
+    /// See `app::Request::Copied`.
+    Copied { text: Text },
     OpenApp,
     Lock,
 }

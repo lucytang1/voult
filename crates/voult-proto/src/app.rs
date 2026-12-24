@@ -52,6 +52,9 @@ pub enum Request {
     /// Also moves the folder's items to the trash.
     TrashFolder { folder: FolderId },
     RenameVault { name: String },
+    /// The app put this secret on the clipboard. The daemon clears it after the
+    /// configured time, and on lock, if the clipboard still holds it.
+    Copied { text: Text },
     Generate { options: Options },
     Strength { password: Text, context: Vec<String> },
 
