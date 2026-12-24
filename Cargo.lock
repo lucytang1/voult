@@ -6511,6 +6511,9 @@ name = "spike-native"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "gpui",
+ "gpui-component",
+ "gpui_platform",
  "serde_json",
 ]
 
