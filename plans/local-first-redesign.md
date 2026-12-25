@@ -868,10 +868,14 @@ Drive, then Dropbox; mailbox joining; sync status.
 
 ### M8. Release
 
-- [ ] Delete the old code and docs listed in section 13; rewrite `AGENTS.md` and `README.md`
+- [x] Delete the old code and docs listed in section 13; rewrite `AGENTS.md` and `README.md`
+  - 2026-12-25: after the check for unported behaviour. `README.md` still has `TODO-USER` marks for links, licence and contact.
 - [ ] A `.deb` for Ubuntu and Debian installs the binaries, desktop entry, a systemd user service, and native host manifests for Chrome and Chromium. The app adds per-user manifests for other detected browsers
+  - **Partly.** 2026-12-25: installed on Ubuntu 26.04 by `packaging/linux/test-vm.py`; the per-user manifests are covered by `test_host.py`. Not verified on Debian.
 - [ ] Releases are signed and include checksums
-- [ ] Installing, upgrading and removing on a clean Ubuntu VM works; removal leaves vault data in place and says so
+  - **Partly.** 2026-12-25: `sign.sh` works with a throwaway key, and a changed file fails its checksum. `release-linux.yml` has not run: it needs the real signing key and a tag.
+- [x] Installing, upgrading and removing on a clean Ubuntu VM works; removal leaves vault data in place and says so
+  - 2026-12-25: 37 checks in `packaging/linux/test-vm.py`, upgrading while the vault was being written to.
 - [ ] The macOS app begins as a separate plan once a tester with a Mac is available
 
 ---
