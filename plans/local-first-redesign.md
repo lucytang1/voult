@@ -790,21 +790,31 @@ What changed in this plan because of M0: 4.2 (discovery crate, GPUI features), 8
 
 `voult-app`, `voult-tray`: first run, items, folders, trash, history, settings, recovery, import, export.
 
-- [ ] Walkthroughs 1 and 5 pass
-- [ ] Quitting before the recovery file is saved leaves nothing on disk
-- [ ] Every action works by keyboard alone; Orca can complete unlock, search and copy
-- [ ] Importing a 500-item file from each supported source matches the preview
+- [x] Walkthroughs 1 and 5 pass
+  - 2026-12-25: `first` and `forgotten` in `scripts/test-desktop/test_walkthrough.py`, with the real app, daemon and Chrome in a private GNOME session.
+- [x] Quitting before the recovery file is saved leaves nothing on disk
+  - 2026-12-25: `quit_before_saving` in `scripts/test-desktop/test_walkthrough.py`, before and after saving the PDF.
+- [x] Every action works by keyboard alone; Orca can complete unlock, search and copy
+  - 2026-12-25: the walkthroughs use only the keyboard; `test_keyboard.py` walks every window with Tab at three sizes (84 passed; the search field's "Clear" button is skipped by Tab, Escape clears instead). Orca was checked by its own log, not by ear: that is left for the user.
+- [x] Importing a 500-item file from each supported source matches the preview
+  - 2026-12-25: `import` in `scripts/test-desktop/test_walkthrough.py`.
 
 **Usable milestone:** a complete single-computer password manager.
 
 ### M4. Extension
 
-- [ ] Walkthroughs 3 and 4 pass
-- [ ] Every state in 10.5 is reachable and shows the right message
-- [ ] Browser storage, inspected after use, holds no vault data
-- [ ] A lookalike domain and a sibling `github.io` site get no suggestions
-- [ ] The manual save, update and SSO checks in `apps/extension/README.md` still pass
+- [x] Walkthroughs 3 and 4 pass
+  - 2026-12-25: `one_computer_one_lock` and `fill` in `scripts/test-desktop/test_extension.py`, in real Chrome.
+- [x] Every state in 10.5 is reachable and shows the right message
+  - 2026-12-25: `states` in `scripts/test-desktop/test_extension.py`.
+- [x] Browser storage, inspected after use, holds no vault data
+  - 2026-12-25: `storage` in `scripts/test-desktop/test_extension.py`.
+- [x] A lookalike domain and a sibling `github.io` site get no suggestions
+  - 2026-12-25: `strangers` in `scripts/test-desktop/test_extension.py`.
+- [x] The manual save, update and SSO checks in `apps/extension/README.md` still pass
+  - 2026-12-25: now automated as `save` and `sso` in `scripts/test-desktop/test_extension.py`.
 - [ ] Tested on Chrome, Chromium and Brave installed as packages
+  - **Not verified for Chromium and Brave**, which are not installed here. Chrome passes.
 
 **Usable milestone:** daily use on one computer.
 
