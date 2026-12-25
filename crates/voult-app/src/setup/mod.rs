@@ -12,7 +12,6 @@ use std::path::PathBuf;
 
 use gpui::*;
 use gpui_component::input::InputState;
-use gpui_component::scroll::ScrollableElement as _;
 use logger::Metadata;
 use voult_proto::Bytes;
 use voult_proto::app::{Reply, Request, VaultState};
@@ -70,14 +69,18 @@ fn host_name() -> String {
     }
 }
 
-/// The centred column every first-run page sits in.
-pub(crate) fn page(title: &'static str, step: Option<u8>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .max_w(px(400.))
-        .gap_3()
+/// The parts of a first-run page, which [`centred`] puts in one column.
+#[derive(Default)]
+pub(crate) struct Sheet(Vec<AnyElement>);
+
+impl ParentElement for Sheet {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.0.extend(elements);
+    }
+}
+
+pub(crate) fn page(title: &'static str, step: Option<u8>) -> Sheet {
+    Sheet::default()
         .children(step.map(|n| {
             muted(format!("Step {n} of 3"))
                 .text_center()
@@ -92,23 +95,8 @@ pub(crate) fn page(title: &'static str, step: Option<u8>) -> Div {
 }
 
 /// Centres a page and scrolls it if the window is too low.
-pub(crate) fn centred(id: &'static str, content: impl IntoElement) -> impl IntoElement {
-    div().size_full().child(
-        div()
-            .id(id)
-            .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .min_h_full()
-                    .p_6()
-                    .child(content),
-            )
-            .overflow_y_scrollbar(),
-    )
+pub(crate) fn centred(id: &'static str, content: Sheet) -> impl IntoElement {
+    ui::column(id, theme::at(400.)).children(content.0)
 }
 
 impl Setup {
@@ -351,7 +339,7 @@ impl Setup {
         cx.notify();
     }
 
-    fn welcome_view(&self, cx: &mut Context<Self>) -> Div {
+    fn welcome_view(&self, cx: &mut Context<Self>) -> Sheet {
         page("Welcome to Voult", None)
             .child(muted("Your passwords, on your own computers. No account needed.").text_center())
             .child(
@@ -382,7 +370,7 @@ impl Setup {
             )
     }
 
-    fn name_view(&self, cx: &mut Context<Self>) -> Div {
+    fn name_view(&self, cx: &mut Context<Self>) -> Sheet {
         let busy = self.busy;
         page("Choose a master password", Some(1))
             .child(

@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use voult_proto::Text;
-use voult_proto::app::{Provider, Reply, Request};
+use voult_proto::app::{MIN_PASSWORD, Provider, Reply, Request};
 
 use crate::daemon;
 use crate::theme::{self, color};
@@ -130,7 +130,7 @@ pub fn checkbox(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(20.))
+                .size(theme::at(20.))
                 .rounded_sm()
                 .border_1()
                 .border_color(color(if checked {
@@ -233,6 +233,9 @@ impl Follow {
 
 // -- a new password --------------------------------------------------------
 
+/// The daemon refuses a shorter master password; said while typing.
+const TOO_SHORT: &str = "Use at least 8 characters.";
+
 /// A new password typed twice, with the daemon's strength estimate.
 pub struct PasswordPair {
     first: Entity<SecretField>,
@@ -294,8 +297,16 @@ impl PasswordPair {
         self.first.read(cx).is_empty() || self.again.read(cx).is_empty()
     }
 
+    /// Anything in either field, which going back would lose.
+    pub fn typed(&self, cx: &App) -> bool {
+        !self.first.read(cx).is_empty() || !self.again.read(cx).is_empty()
+    }
+
     /// The password, or what to tell the user.
     pub fn password(&self, cx: &App) -> Result<Text, &'static str> {
+        if self.first.read(cx).chars() < MIN_PASSWORD {
+            return Err(TOO_SHORT);
+        }
         if !self.first.read(cx).matches(self.again.read(cx)) {
             return Err("The two passwords differ.");
         }
@@ -343,7 +354,8 @@ impl PasswordPair {
 }
 
 impl Render for PasswordPair {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chars = self.first.read(cx).chars();
         let (filled, words, tone) = match self.score {
             None => (0, "A few unrelated words make a strong one.", theme::MUTED),
             Some(0 | 1) => (1, "Too easy to guess", theme::DANGER),
@@ -351,10 +363,15 @@ impl Render for PasswordPair {
             Some(3) => (3, "Good", theme::ACCENT_TEXT),
             Some(_) => (4, "Strong", theme::ACCENT_TEXT),
         };
+        // Said before anything about its strength.
+        let (filled, words, tone) = match chars {
+            1..MIN_PASSWORD => (filled.min(1), TOO_SHORT, theme::WARN),
+            _ => (filled, words, tone),
+        };
         let bar = (0..4).map(|i| {
             div()
                 .flex_1()
-                .h(px(4.))
+                .h(theme::at(4.))
                 .rounded_sm()
                 .bg(color(if i < filled { tone } else { theme::HAIRLINE }))
         });

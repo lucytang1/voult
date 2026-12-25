@@ -168,7 +168,7 @@ impl Editor {
             div()
                 .flex()
                 .gap_2()
-                .child(div().w(px(112.)).flex_none().child(picker))
+                .child(div().w(theme::at(112.)).flex_none().child(picker))
                 .child(
                     div().flex_1().min_w_0().child(
                         ui::input(&s.account).aria_label(format!("Sign-in {} account", i + 1)),
@@ -298,7 +298,7 @@ impl Render for Editor {
             .child(
                 div()
                     .flex()
-                    .max_w(common::COLUMN - px(48.))
+                    .max_w(theme::at(552.))
                     .justify_end()
                     .gap_2()
                     .child(

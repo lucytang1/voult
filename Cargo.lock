@@ -8347,6 +8347,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "logger",
+ "rustix",
  "serde_json",
  "voult-core",
  "voult-proto",
@@ -8367,6 +8368,7 @@ name = "voult-cli"
 version = "0.2.0"
 dependencies = [
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "voult-core",

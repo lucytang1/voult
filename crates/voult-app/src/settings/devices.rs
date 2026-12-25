@@ -413,7 +413,11 @@ impl Render for DevicesScreen {
                         .p_6()
                         .overflow_y_scroll()
                         .track_scroll(&self.follow.scroll)
-                        .children(parts.into_iter().map(|p| p.flex_none().max_w(px(592.)))),
+                        .children(
+                            parts
+                                .into_iter()
+                                .map(|p| p.flex_none().max_w(theme::at(592.))),
+                        ),
                 )
                 .vertical_scrollbar(&self.follow.scroll),
         )

@@ -542,6 +542,7 @@ One line: "Synced 2 min ago", "Waiting for Drive", "Not backed up". Attention is
 - Clients can subscribe to `locked`, `unlocked`, `vault_changed`, `sync_status`, `join_request`.
 - Lists never contain secrets. A secret is fetched one field at a time.
 - The daemon calls `PR_SET_DUMPABLE=0`, sets `RLIMIT_CORE=0`, and locks key pages in memory.
+- The app and `voult-cli` see passwords too. They set `RLIMIT_CORE=1`, which also stops crash handlers such as apport (they ignore 0), and stay dumpable, because the file chooser and the daemon read their `/proc` entries.
 
 ### 9.2 Locking
 

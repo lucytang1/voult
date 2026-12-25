@@ -136,6 +136,38 @@ impl SettingsScreen {
         )
     }
 
+    /// Only once there is one: the browser's "Never for this site" makes them.
+    pub(super) fn never_list(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.never.is_empty() {
+            return None;
+        }
+        let part = section("Never for this site")
+            .child(muted("Voult does not offer to save logins on these sites."));
+        Some(
+            part.children(self.never.iter().enumerate().map(|(i, origin)| {
+                let shown = ui::shown(origin.clone());
+                let origin = origin.clone();
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    .min_h(theme::CONTROL)
+                    .child(ui::text(shown.clone()).flex_1().min_w_0().truncate())
+                    .child(
+                        ui::button(("forget-never", i), "Remove")
+                            .name(format!("Remove {shown}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let origin = origin.clone();
+                                this.send(Request::ForgetNeverSite { origin }, cx, |this, cx| {
+                                    this.load_never(cx)
+                                });
+                            })),
+                    )
+            })),
+        )
+    }
+
     pub(super) fn browser_list(&self, cx: &mut Context<Self>) -> Div {
         let part = section("Browsers").children(crate::sandboxed::warning().map(warning));
         let Some(browsers) = &self.browsers else {

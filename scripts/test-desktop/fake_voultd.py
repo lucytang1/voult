@@ -84,7 +84,7 @@ SITES = [
     ("Mail", "sam@example.com", "mail.example", 0), ("Train tickets", "samw", "trains.example", 0),
     ("A very long title that goes on and on until it cannot possibly fit in the list column",
      "an.equally.long.username+with-suffix@subdomain.very-long-domain.example", "long.example", 1),
-    ("Jira", "sam@work.example", "jira.work.example", 1), ("Figma", "sam@work.example", "figma.com", 1),
+    ("Jira", "sam@work.example", "jira.work.example", 1), ("Figma", "sam@gmail.example", "figma.com", 1),
     ("VPN", "swinters", "vpn.work.example", 1), ("Payroll", "sam.winters", "payroll.example", 1),
     ("\u00dcbersetzer M\u00fcller & S\u00f6hne", "j\u00fcrgen@beispiel.example", "uebersetzer.example", 3),
     ("\u65e5\u672c\u306e\u9280\u884c", "\u5c71\u7530", "ginko.example.jp", 3),
@@ -98,7 +98,7 @@ SITES = [
     ("Shop", "sam@example.com", "shop.example", 0), ("Second shop", "sam@example.com", "shop.example", 0),
     ("Cloud storage", "sam@example.com", "cloud.example", 1), ("Domain registrar", "sam", "domains.example", 1),
     ("Server root", "root", "server.example", 1), ("Social", "@samw", "social.example", 0),
-    ("News", "sam@example.com", "news.example", 0), ("Game", "xX_sam_Xx", "game.example", None),
+    ("News", "sam@gmail.example", "news.example", 0), ("Game", "xX_sam_Xx", "game.example", None),
     ("Photo printing", "sam@example.com", "prints.example", 2), ("Charity", "sam@example.com", "give.example", 0),
 ]
 

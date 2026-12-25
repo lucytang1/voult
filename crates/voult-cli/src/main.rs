@@ -1,6 +1,8 @@
 //! Developer and test tool for `voultd`: the app's requests from a shell.
 //! Replies are printed as JSON.
 
+mod harden;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
@@ -576,6 +578,9 @@ fn run(mut args: Args) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    if let Err(error) = harden::no_core_dumps() {
+        eprintln!("warning: crash dumps stay on: {error}");
+    }
     match run(Args(std::env::args().skip(1).collect())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

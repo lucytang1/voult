@@ -10,7 +10,8 @@ use voult_proto::app::ItemRow;
 pub struct Index {
     /// Positions in the list, sorted by title.
     order: Vec<usize>,
-    /// Lower-cased title, username, addresses and accounts, by position.
+    /// Lower-cased title, username, addresses, sign-in providers and their
+    /// accounts, by position.
     haystack: Vec<String>,
 }
 
@@ -23,8 +24,15 @@ impl Index {
             .iter()
             .zip(titles)
             .map(|(row, mut text)| {
-                let accounts = row.sso.iter().map(|s| &s.account);
-                for part in [&row.username].into_iter().chain(&row.urls).chain(accounts) {
+                let sso = row
+                    .sso
+                    .iter()
+                    .flat_map(|s| [provider(s.provider), s.account.as_str()]);
+                let parts = [row.username.as_str()]
+                    .into_iter()
+                    .chain(row.urls.iter().map(String::as_str))
+                    .chain(sso);
+                for part in parts {
                     // A query can hold no newline, so it never spans two parts.
                     text.push('\n');
                     text.push_str(&part.to_lowercase());
@@ -150,6 +158,26 @@ mod tests {
         assert_eq!(index.search(" money ", |_| true), [1]);
         assert_eq!(index.search("example", |i| i != 1), [2, 0]);
         assert!(index.search("zoo a@", |_| true).is_empty());
+    }
+
+    #[test]
+    fn sso_providers_and_accounts_are_searched() {
+        let mut rows = [
+            row(1, "News", "", "https://news.example"),
+            row(2, "Code", "", "https://code.example"),
+        ];
+        rows[0].sso.push(SsoSignIn {
+            provider: SsoProvider::Google,
+            account: "sam@mail.example".into(),
+        });
+        rows[1].sso.push(SsoSignIn {
+            provider: SsoProvider::Custom,
+            account: String::new(),
+        });
+        let index = Index::new(&rows);
+        assert_eq!(index.search("google", |_| true), [0]);
+        assert_eq!(index.search("sam@mail", |_| true), [0]);
+        assert_eq!(index.search("sign-on", |_| true), [1]);
     }
 
     #[test]

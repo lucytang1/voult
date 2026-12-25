@@ -3,7 +3,7 @@
 //! Text colours may only be used on the backgrounds listed in `TEXT_PAIRS`;
 //! a test holds every pair to 4.5:1 and the focus ring to 3:1.
 
-use gpui::{App, Hsla, Pixels, px, rgb};
+use gpui::{App, Hsla, Pixels, Rems, Window, px, rgb};
 use gpui_component::{Theme, ThemeMode};
 
 pub const GROUND: u32 = 0x0C0B13;
@@ -33,25 +33,40 @@ pub const TILES: [u32; 7] = [
 ];
 
 pub const FONT: &str = "Inter";
-pub const BODY: Pixels = px(13.);
-pub const SMALL: Pixels = px(12.);
-pub const SECTION: Pixels = px(15.);
-pub const TITLE: Pixels = px(20.);
 
-pub const CONTROL: Pixels = px(32.);
-pub const TALL_ROW: Pixels = px(48.);
-pub const TITLE_BAR: Pixels = px(48.);
-pub const SIDEBAR: Pixels = px(200.);
-pub const LIST: Pixels = px(320.);
+/// The body text size at 100%. All sizes are relative to it (in rems), so the
+/// whole window grows with the desktop's text size.
+const BASE: f32 = 13.;
+
+/// A length given in pixels at the usual text size.
+pub const fn at(pixels: f32) -> Rems {
+    Rems(pixels / BASE)
+}
+
+pub const BODY: Rems = at(13.);
+pub const SMALL: Rems = at(12.);
+pub const SECTION: Rems = at(15.);
+pub const TITLE: Rems = at(20.);
+
+pub const CONTROL: Rems = at(32.);
+pub const TALL_ROW: Rems = at(48.);
+pub const TITLE_BAR: Rems = at(48.);
+pub const SIDEBAR: Rems = at(200.);
+pub const LIST: Rems = at(320.);
 pub const RADIUS: Pixels = px(6.);
 pub const WINDOW_RADIUS: Pixels = px(10.);
+
+/// Too narrow for three columns: a small window, or large text.
+pub fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < window.rem_size() * 60.
+}
 
 pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
 /// Loads Inter and points gpui-component's theme at our tokens.
-pub fn apply(cx: &mut App) {
+pub fn load(cx: &mut App) {
     let fonts = vec![
         include_bytes!("../assets/fonts/Inter-Regular.ttf")
             .as_slice()
@@ -69,10 +84,17 @@ pub fn apply(cx: &mut App) {
             logger::Metadata::new(),
         );
     }
+    apply(cx);
+}
+
+/// Again whenever the desktop's text size changes.
+pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
+    let size = px(BASE * cx.text_scale_factor());
     Theme::update(cx, |t| {
         t.font_family = FONT.into();
-        t.font_size = BODY;
+        // Root makes this the rem size of every window.
+        t.font_size = size;
         t.radius = RADIUS;
         t.window_radius = WINDOW_RADIUS;
         t.focus_ring = true;

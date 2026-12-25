@@ -5,12 +5,14 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use voult_proto::app::Request;
+use voult_proto::app::{LockedBy, Request};
 use voult_proto::{Code, Error};
 use zeroize::Zeroizing;
 
 use crate::daemon;
+use crate::settings::common::{Opened, PairEvent, PasswordPair};
 use crate::settings::files::{just_asked, pick_file};
+use crate::settings::remove::RemoveHere;
 use crate::theme::{self, color};
 use crate::ui::{self, SecretEvent, SecretField, keys::Back};
 
@@ -20,6 +22,8 @@ const MAX_FILE: u64 = 1024 * 1024;
 #[derive(PartialEq)]
 enum Stage {
     Password,
+    /// "Forgot password?": the recovery file, or removing the vault.
+    Forgot,
     ChooseFile,
     NewPassword,
 }
@@ -27,8 +31,9 @@ enum Stage {
 pub struct UnlockForm {
     stage: Stage,
     password: Entity<SecretField>,
-    new: Entity<SecretField>,
-    again: Entity<SecretField>,
+    new: Entity<PasswordPair>,
+    /// "Remove from this computer".
+    remove: Option<Opened>,
     /// The recovery file opens the vault: wiped when the form goes.
     file: Option<Zeroizing<Vec<u8>>>,
     choose: FocusHandle,
@@ -44,37 +49,32 @@ pub struct UnlockForm {
 impl UnlockForm {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let password = cx.new(|cx| SecretField::new("Master password", cx));
-        let new = cx.new(|cx| SecretField::new("New master password", cx));
-        let again = cx.new(|cx| SecretField::new("Repeat new password", cx));
-        let subs = [&password, &new, &again]
-            .map(|field| {
-                cx.subscribe_in(
-                    field,
-                    window,
-                    |this, field, event, window, cx| match event {
-                        SecretEvent::Changed => {
-                            this.error = None;
-                            cx.notify();
-                        }
-                        SecretEvent::Submit if this.stage == Stage::NewPassword => {
-                            // Enter in the first field moves on to the second.
-                            if *field == this.new {
-                                this.again.focus_handle(cx).focus(window, cx);
-                            } else {
-                                this.reset(window, cx);
-                            }
-                        }
-                        SecretEvent::Submit => this.unlock(cx),
-                    },
-                )
-            })
-            .into();
+        let new = cx
+            .new(|cx| PasswordPair::new("New master password", "Repeat new password", window, cx));
+        let subs = vec![
+            cx.subscribe(&password, |this: &mut Self, _, event, cx| match event {
+                SecretEvent::Changed => {
+                    this.error = None;
+                    cx.notify();
+                }
+                SecretEvent::Submit => this.unlock(cx),
+            }),
+            cx.subscribe_in(&new, window, |this, _, event, window, cx| match event {
+                PairEvent::Changed => {
+                    this.error = None;
+                    cx.notify();
+                }
+                PairEvent::Submit => this.reset(window, cx),
+            }),
+            // Why it is locked arrives with the status, after the form.
+            cx.observe(&daemon::session(cx), |_, _, cx| cx.notify()),
+        ];
         password.focus_handle(cx).focus(window, cx);
         Self {
             stage: Stage::Password,
             password,
             new,
-            again,
+            remove: None,
             file: None,
             choose: cx.focus_handle(),
             busy: false,
@@ -87,9 +87,8 @@ impl UnlockForm {
 
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
-        for field in [&self.password, &self.new, &self.again] {
-            field.update(cx, |f, cx| f.set_read_only(busy, cx));
-        }
+        self.password.update(cx, |f, cx| f.set_read_only(busy, cx));
+        self.new.update(cx, |p, cx| p.set_read_only(busy, cx));
         cx.notify();
     }
 
@@ -134,14 +133,12 @@ impl UnlockForm {
         (self.chooser, self.checking) = (None, None);
         match stage {
             Stage::Password => self.password.focus_handle(cx).focus(window, cx),
-            Stage::ChooseFile => self.choose.focus(window, cx),
+            Stage::Forgot | Stage::ChooseFile => self.choose.focus(window, cx),
             Stage::NewPassword => self.new.focus_handle(cx).focus(window, cx),
         }
         if stage != Stage::NewPassword {
             self.file = None;
-            for field in [&self.new, &self.again] {
-                field.update(cx, |f, cx| f.clear(cx));
-            }
+            self.new.update(cx, |p, cx| p.clear(cx));
         }
         self.stage = stage;
         cx.notify();
@@ -153,7 +150,7 @@ impl UnlockForm {
         if self.stage == Stage::Password {
             return cx.propagate();
         }
-        let typed = !self.new.read(cx).is_empty() || !self.again.read(cx).is_empty();
+        let typed = self.new.read(cx).typed(cx);
         if !self.busy && !typed {
             self.show(Stage::Password, window, cx);
         }
@@ -225,18 +222,20 @@ impl UnlockForm {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.new.read(cx).is_empty() {
+        if self.busy || self.new.read(cx).is_empty(cx) {
             return;
         }
-        if !self.new.read(cx).matches(self.again.read(cx)) {
-            self.error = Some("The two passwords differ.".into());
-            cx.notify();
-            return;
-        }
+        let new = match self.new.read(cx).password(cx) {
+            Ok(new) => new,
+            Err(why) => {
+                self.error = Some(why.into());
+                return cx.notify();
+            }
+        };
         let Some(file) = &self.file else { return };
         let request = Request::ResetPassword {
             file: voult_proto::Bytes::new(file.to_vec()),
-            new: self.new.read(cx).text(),
+            new,
         };
         self.error = None;
         self.set_busy(true, cx);
@@ -269,22 +268,18 @@ impl Render for UnlockForm {
             .on_click(cx.listener(|this, _, window, cx| this.show(Stage::Password, window, cx)));
         let title = match self.stage {
             Stage::Password => "Unlock Voult",
+            Stage::Forgot => "Forgot password?",
             Stage::ChooseFile => "Use your recovery file",
             Stage::NewPassword => "Choose a new password",
         };
-        let column = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(280.))
-            .gap_3()
+        let column = ui::column("unlock-column", theme::at(280.))
             .child(
                 div().flex().justify_center().child(
                     div()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(44.))
+                        .size(theme::at(44.))
                         .rounded(theme::WINDOW_RADIUS)
                         .bg(color(theme::ACCENT))
                         .border_1()
@@ -301,8 +296,15 @@ impl Render for UnlockForm {
                     .text_size(theme::SECTION)
                     .font_weight(FontWeight::SEMIBOLD),
             );
+        let session = daemon::session(cx);
+        let locked_by = session.read(cx).status.as_ref().and_then(|s| s.locked_by);
         let column = match self.stage {
             Stage::Password => column
+                .children(locked_by.map(|why| {
+                    ui::text(why_locked(why))
+                        .text_center()
+                        .text_color(color(theme::MUTED))
+                }))
                 .child(self.password.clone())
                 .children(error)
                 .child(
@@ -315,14 +317,48 @@ impl Render for UnlockForm {
                 )
                 .child(
                     div().flex().justify_center().child(
-                        ui::button("recover", "Use recovery file")
+                        ui::button("forgot", "Forgot password?")
                             .link()
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.show(Stage::ChooseFile, window, cx)
+                                this.show(Stage::Forgot, window, cx)
                             })),
                     ),
                 ),
+            Stage::Forgot => column
+                .child(
+                    ui::text(
+                        "Your recovery file opens the vault and lets you choose a new password. \
+                         Without it, the vault on this computer cannot be opened.",
+                    )
+                    .text_center()
+                    .text_color(color(theme::MUTED)),
+                )
+                .child(
+                    ui::button("recover", "Use recovery file")
+                        .primary()
+                        .full()
+                        .focus(&self.choose)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show(Stage::ChooseFile, window, cx)
+                        })),
+                )
+                .child(
+                    div().flex().justify_center().child(
+                        ui::button("remove-vault", "Remove from this computer\u{2026}")
+                            .link()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.remove = Some(Opened::open(
+                                    |this: &mut Self| &mut this.remove,
+                                    window,
+                                    cx,
+                                    RemoveHere::new,
+                                ));
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(div().flex().justify_center().child(back)),
             Stage::ChooseFile => column
                 .child(
                     ui::text("Choose your newest recovery file, or drop it on this window.")
@@ -340,7 +376,6 @@ impl Render for UnlockForm {
                 .child(div().flex().justify_center().child(back)),
             Stage::NewPassword => column
                 .child(self.new.clone())
-                .child(self.again.clone())
                 .children(error)
                 .child(
                     ui::button(
@@ -353,7 +388,7 @@ impl Render for UnlockForm {
                     )
                     .primary()
                     .full()
-                    .disabled(self.new.read(cx).is_empty())
+                    .disabled(self.new.read(cx).is_empty(cx))
                     .busy(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                 )
@@ -363,17 +398,21 @@ impl Render for UnlockForm {
             .id("unlock")
             .key_context("Dialog")
             .on_action(cx.listener(Self::back))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
             .size_full()
-            .px_6()
-            .pb_6()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.load(paths.paths().to_vec(), window, cx)
             }))
             .when(busy, |d| d.cursor(CursorStyle::Arrow))
             .child(column)
+            .children(self.remove.as_ref().map(Opened::view))
+    }
+}
+
+fn why_locked(by: LockedBy) -> &'static str {
+    match by {
+        LockedBy::User => "You locked Voult.",
+        LockedBy::Idle => "Locked after a while without use.",
+        LockedBy::Screen => "Locked with your screen.",
+        LockedBy::Sleep => "Locked when the computer went to sleep.",
     }
 }

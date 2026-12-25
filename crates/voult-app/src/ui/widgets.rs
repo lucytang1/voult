@@ -99,7 +99,7 @@ pub fn number(number: &str) -> Stateful<Div> {
         .aria_value(format!("{}, {}", spelled(a), spelled(b)))
         .py_3()
         .text_center()
-        .text_size(px(40.))
+        .text_size(theme::at(40.))
         .font_weight(FontWeight::SEMIBOLD)
         .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
         .child(format!("{a} {b}"))
@@ -154,7 +154,11 @@ pub fn empty(title: impl Into<SharedString>, body: impl Into<SharedString>) -> D
                 .text_size(theme::SECTION)
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(text(body).max_w(px(320.)).text_color(color(theme::MUTED)))
+        .child(
+            text(body)
+                .max_w(theme::at(320.))
+                .text_color(color(theme::MUTED)),
+        )
 }
 
 /// A bar across the window for something to be told once. Add buttons with `.child`.
@@ -248,7 +252,7 @@ pub fn letter_tile(title: &str) -> Div {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .size(theme::at(24.))
         .rounded(theme::RADIUS)
         .bg(color(theme::TILES[hash as usize % theme::TILES.len()]))
         .text_size(theme::SMALL)

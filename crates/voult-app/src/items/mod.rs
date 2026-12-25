@@ -12,6 +12,7 @@ mod model;
 mod questions;
 mod sidebar;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::input::InputState;
 use voult_core::ItemId;
@@ -23,6 +24,7 @@ use self::editor::{Editor, EditorEvent};
 use self::questions::named;
 use crate::daemon;
 use crate::shell::{self, Nav, Place};
+use crate::theme;
 use crate::ui::{self, DialogFocus, keys};
 
 /// What waits until the user has let go of their edits.
@@ -55,6 +57,11 @@ pub struct ItemsScreen {
     reveal: bool,
     detail: Option<(Entity<Detail>, Subscription)>,
     editor: Option<(Entity<Editor>, Subscription)>,
+    /// Narrow windows show one of list and details: the details were asked for.
+    pane_open: bool,
+    /// Holds the keyboard when the details replace the list, so that the keys
+    /// of this screen go on working.
+    pane: FocusHandle,
     ask: Option<(DialogFocus, Ask)>,
     _subs: [Subscription; 3],
 }
@@ -94,6 +101,8 @@ impl ItemsScreen {
             reveal: false,
             detail: None,
             editor: None,
+            pane_open: false,
+            pane: cx.focus_handle(),
             ask: None,
             _subs: subs,
         };
@@ -198,13 +207,14 @@ impl ItemsScreen {
                 self.close_editor(cx);
             }
             EditorEvent::Saved { item, new } => {
+                self.pane_open = true;
                 self.close_editor(cx);
                 self.reveal = new;
                 self.expect(item, window, cx);
                 ui::toast(cx, "Saved.");
             }
         }
-        self.list.focus(window, cx);
+        self.focus_back(window, cx);
     }
 
     fn detail_event(
@@ -247,11 +257,21 @@ impl ItemsScreen {
         }
         self.refilter(window, cx);
         self.expect(item, window, cx);
-        self.list.focus(window, cx);
+        self.pane_open = true;
+        self.focus_back(window, cx);
+    }
+
+    /// To the list, or to the details where only they are on screen.
+    fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match theme::narrow(window) && self.pane_open {
+            true => self.pane.focus(window, cx),
+            false => self.list.focus(window, cx),
+        }
     }
 
     /// Enter in the list: into the details.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_open = self.detail.is_some() || self.editor.is_some();
         if let Some((editor, _)) = &self.editor {
             editor.update(cx, |e, cx| e.focus(window, cx));
         } else if let Some((detail, _)) = &self.detail {
@@ -269,6 +289,10 @@ impl ItemsScreen {
             }
         } else if let Some((detail, _)) = self.detail.as_ref().filter(|(d, _)| d.read(cx).history) {
             detail.update(cx, |d, cx| d.close_history(window, cx));
+        } else if theme::narrow(window) && self.pane_open && self.detail.is_some() {
+            self.pane_open = false;
+            self.list.focus(window, cx);
+            cx.notify();
         } else if !self.list.is_focused(window) {
             self.list.focus(window, cx);
         } else if !self.selected.is_empty() {
@@ -320,6 +344,10 @@ impl ItemsScreen {
 
 impl Render for ItemsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = theme::narrow(window);
+        let in_pane = self.editor.is_some()
+            || (self.pane_open && self.selected.len() == 1 && self.detail.is_some());
+        let several = narrow && self.selected.len() > 1;
         let details = if let Some((editor, _)) = &self.editor {
             div().size_full().child(editor.clone())
         } else if self.selected.len() > 1 {
@@ -352,16 +380,35 @@ impl Render for ItemsScreen {
                 }
             }))
             .flex()
+            .when(narrow, |d| d.flex_col())
             .size_full()
-            .child(self.column(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(details),
-            )
+            .when(!narrow || !in_pane, |d| d.child(self.column(window, cx)))
+            .when(!narrow || in_pane || several, |d| {
+                let back = (narrow && self.editor.is_none() && !several).then(|| {
+                    div().flex().px_4().pt_2().child(
+                        ui::button("to-list", "Back to the list")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pane_open = false;
+                                this.list.focus(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                });
+                d.child(
+                    div()
+                        .track_focus(&self.pane)
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        // Below the list, the actions take only their height.
+                        .when(several, |d| d.flex_none())
+                        .when(!several, |d| d.h_full())
+                        .children(back)
+                        .child(div().flex().flex_col().flex_1().min_h_0().child(details)),
+                )
+            })
     }
 }

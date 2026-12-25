@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
-use super::{Setup, page};
+use super::{Setup, Sheet, page};
 use crate::daemon;
 use crate::settings::common::{actions, muted, provider_name, warning};
 use crate::theme::{self, color};
 use crate::ui;
 
 impl Setup {
-    pub(super) fn save_view(&self, saved: Option<&PathBuf>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn save_view(&self, saved: Option<&PathBuf>, cx: &mut Context<Self>) -> Sheet {
         let busy = self.busy;
         let save = ui::button(
             "save",
@@ -82,7 +82,7 @@ impl Setup {
             )
     }
 
-    pub(super) fn done_view(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn done_view(&self, cx: &mut Context<Self>) -> Sheet {
         let session = daemon::session(cx);
         let mailbox = session
             .read(cx)

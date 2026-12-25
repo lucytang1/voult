@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Hsla, IntoElement, SharedString, Styled as _, px, svg};
+use gpui::{AssetSource, Hsla, IntoElement, SharedString, Styled as _, svg};
 
 pub struct Assets;
 
@@ -78,7 +78,7 @@ impl AssetSource for Assets {
 pub fn icon(name: &str, color: Hsla) -> impl IntoElement {
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
-        .size(px(16.))
+        .size(crate::theme::at(16.))
         .flex_none()
         .text_color(color)
 }

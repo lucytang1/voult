@@ -9,6 +9,7 @@ mod import;
 pub mod mailbox;
 mod password;
 pub mod recovery;
+pub mod remove;
 mod sections;
 
 use gpui::*;
@@ -40,6 +41,8 @@ pub struct SettingsScreen {
     name_shown: String,
     settings: Option<Settings>,
     browsers: Option<Vec<Browser>>,
+    /// "Never for this site".
+    never: Vec<String>,
     mailbox: Entity<MailboxConnect>,
     dialog: Option<Opened>,
     ask: Option<Ask>,
@@ -62,10 +65,11 @@ impl SettingsScreen {
                 this.follow_name(window, cx);
                 cx.notify();
             }),
-            cx.subscribe(&session, |this, _, event, cx| {
-                if matches!(event, Event::BrowserApproved | Event::BrowserRequestGone) {
-                    this.load_browsers(cx);
-                }
+            cx.subscribe(&session, |this, _, event, cx| match event {
+                Event::BrowserApproved | Event::BrowserRequestGone => this.load_browsers(cx),
+                // The sites are synced: the browser or another computer adds one.
+                Event::VaultChanged => this.load_never(cx),
+                _ => {}
             }),
             cx.subscribe(&name, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.rename(cx),
@@ -83,6 +87,7 @@ impl SettingsScreen {
             name_shown,
             settings: None,
             browsers: None,
+            never: Vec::new(),
             mailbox,
             dialog: None,
             ask: None,
@@ -92,6 +97,7 @@ impl SettingsScreen {
         };
         this.load(cx);
         this.load_browsers(cx);
+        this.load_never(cx);
         this
     }
 
@@ -140,10 +146,27 @@ impl SettingsScreen {
         .detach();
     }
 
+    fn load_never(&mut self, cx: &mut Context<Self>) {
+        let reply = daemon::request(cx, Request::NeverSites);
+        cx.spawn(async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update(cx, |this, cx| {
+                match reply {
+                    Ok(Reply::NeverSites(sites)) => this.never = sites,
+                    Ok(_) => {}
+                    Err(e) => this.error = Some(e.message.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.load(cx);
         self.load_browsers(cx);
+        self.load_never(cx);
         cx.notify();
     }
 
@@ -364,7 +387,22 @@ impl Render for SettingsScreen {
                 .flatten(),
         );
         parts.extend(sync.map(|sync| self.syncing(&sync, cx)));
-        parts.extend([password, recovery, self.browser_list(cx), transfer]);
+        let here = section("This computer")
+            .child(muted(
+                "Delete the vault from this computer, for example before giving it away.",
+            ))
+            .child(
+                actions().child(
+                    ui::button("remove-vault", "Remove from this computer\u{2026}")
+                        .danger()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open(window, cx, remove::RemoveHere::new)
+                        })),
+                ),
+            );
+        parts.extend([password, recovery, self.browser_list(cx)]);
+        parts.extend(self.never_list(cx));
+        parts.extend([transfer, here]);
         let parts = self.follow.parts(parts, window, cx);
         div()
             .size_full()
@@ -381,7 +419,11 @@ impl Render for SettingsScreen {
                             .p_6()
                             .overflow_y_scroll()
                             .track_scroll(&self.follow.scroll)
-                            .children(parts.into_iter().map(|p| p.flex_none().max_w(px(512.)))),
+                            .children(
+                                parts
+                                    .into_iter()
+                                    .map(|p| p.flex_none().max_w(theme::at(512.))),
+                            ),
                     )
                     .vertical_scrollbar(&self.follow.scroll),
             )

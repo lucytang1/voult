@@ -12,6 +12,7 @@ use voult_proto::{Bytes, Code, Error, Text};
 use super::common::{Closed, Follow, actions, checkbox, muted, warning};
 use super::files::{just_asked, pick_file, read_recovery, save_recovery};
 use crate::daemon;
+use crate::theme;
 use crate::ui::{self, DialogFocus, SecretEvent, SecretField, keys};
 
 enum Step {
@@ -415,7 +416,7 @@ impl RecoveryDialog {
                     .id("choices")
                     .flex()
                     .flex_col()
-                    .max_h(px(180.))
+                    .max_h(theme::at(180.))
                     .overflow_y_scroll()
                     .track_scroll(&self.follow.scroll)
                     .children(parts.into_iter().map(|p| p.flex_none())),

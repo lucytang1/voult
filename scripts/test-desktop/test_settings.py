@@ -150,7 +150,7 @@ def settings(d, run, *extra):
 
 def small(d):
     d.eval("const w = global.get_window_actors()[0].meta_window; w.unmaximize(3);"
-           "w.move_resize_frame(true, 100, 80, 900, 600); true")
+           "w.move_resize_frame(true, 100, 80, 640, 480); true")
     time.sleep(0.8)
 
 
@@ -571,7 +571,9 @@ def test_take_back_alone(d, run):
     said(d, "Only this computer stays in your vault.")
     secret(d, "Master password", "not the password")
     d.key("Return")
-    said(d, "Wrong password" if daemon.kind == "fake" else "password")
+    # Not just "password": the field's own label would end the wait at once,
+    # while a real daemon is still checking.
+    said(d, "Wrong password")
     assert app.find(d, "Take back control", "button")
     secret(d, "Master password", PASSWORD)
     d.key("Return")
@@ -903,7 +905,7 @@ def test_add_computer(d, run):
 
 
 def test_small_window(d, run):
-    """900 x 600, long names."""
+    """640 x 480, long names."""
     daemon = run("unlocked", "--sync", "synced")
     daemon.request({"do": "rename_device", "device": daemon.request({"do": "devices"})[1]["id"],
                     "name": "An old computer with a name much too long to fit on one line " * 2})
@@ -921,7 +923,7 @@ def test_small_window(d, run):
 
 
 def test_small_setup(d, run):
-    """Every first-run page at 900 x 600."""
+    """Every first-run page at 640 x 480."""
     daemon = run("none")
     daemon.app()
     app.wait_node(d, "Welcome to Voult")
@@ -1061,6 +1063,39 @@ def test_join_busy_cancel(d, run):
     app.wait_node(d, "Lock", "button")
 
 
+def test_restore_incomplete(d, run):
+    """Part of the vault is missing: warned first, and never a dead end."""
+    urls = fake_browser(d)
+    daemon = run("none")
+    daemon.app()
+    click(d, "Restore from a recovery file", "button")
+    click(d, "Connect Google Drive", "button")
+    app.wait_node(d, "Open your recovery file")
+    opened(d, urls, "https://example.invalid/oauth")
+    time.sleep(1.0)
+    d.wait_window("^Voult$", 10, focused=True)
+    path = recovery_file(d, "part.pdf", "%PDF VOULT-RECOVERY-V2 VOULT-INCOMPLETE")
+    click(d, "Choose recovery file…", "button")
+    app.choose_file(d, path)
+    app.wait_node(d, "Part of your vault is missing")
+    assert not app.find(d, "New master password", "password text")
+    small(d)
+    shot(d, "small-restore-incomplete")
+    # Return is "Try again", never the choice that loses something.
+    asked = len(daemon.seen("check_recovery_file"))
+    d.key("Return")
+    d.wait(lambda: len(daemon.seen("check_recovery_file")) > asked, 5)
+    app.wait_node(d, "Try again", "button")
+    click(d, "Restore what is here", "button")
+    secret(d, "New master password", NEW)
+    secret(d, "Repeat new password", NEW)
+    d.key("Return")
+    app.wait_node(d, "Your vault was found")
+    d.key("Return")
+    app.wait_node(d, "Lock", "button")
+    assert daemon.state() == "unlocked"
+
+
 def test_restore_keys(d, run):
     """Esc works on the restore pages, before and after signing in."""
     fake_browser(d)
@@ -1085,7 +1120,7 @@ def test_restore_keys(d, run):
 
 
 def test_keyboard_scroll(d, run):
-    """900 x 600: what Tab reaches is scrolled into view."""
+    """640 x 480: what Tab reaches is scrolled into view."""
     daemon = settings(d, run)
     small(d)
     for name in ("Take back control…", "Remove Chrome", "Export…"):
@@ -1226,13 +1261,14 @@ def test_stale_sign_in(d, run):
     """A late answer to a cancelled sign-in opens nothing."""
     urls = fake_browser(d)
     daemon = settings(d, run)
-    daemon.control("delay", do="connect_mailbox", seconds=2)
+    # Long enough that "Cancel" comes before the answer on a busy computer too.
+    daemon.control("delay", do="connect_mailbox", seconds=6)
     daemon.control("sign_in", mode="hang")  # or it may be done before "Cancel"
     click(d, "Connect Google Drive", "button")
     click(d, "Cancel", "button")
     assert daemon.seen("cancel_sign_in")
     click(d, "Connect Dropbox", "button")
-    time.sleep(5)
+    time.sleep(9)
     assert len(open(urls).read().split()) == 1, open(urls).read()
 
 
@@ -1428,13 +1464,14 @@ def drop(d, path, x, y):
 def test_drop(d, run):
     """A recovery file dragged onto the window: unlock, restore, Settings."""
     path = recovery_file(d, "dropped.pdf")
-    # Inside the 900 x 600 window, away from any control.
+    # Inside the 640 x 480 window, away from any control.
     x, y = 100 + 120, 80 + 300
     daemon = run("locked")
     with open(path, "wb") as f:
         f.write(daemon.recovery_pdf())
     daemon.app()
     small(d)
+    click(d, "Forgot password?", "button")
     click(d, "Use recovery file", "button")
     app.wait_node(d, "Choose file…", "button")
     drop(d, path, x, y)
@@ -1647,7 +1684,7 @@ FAKE_ONLY = {
     **dict.fromkeys(["join", "join_differs", "join_failures", "join_password_forgotten",
                      "devices", "add_computer", "take_back", "removed_keyboard",
                      "removed_one"], SECOND),
-    **dict.fromkeys(["restore", "restore_keys", "mailbox"], CLOUD),
+    **dict.fromkeys(["restore", "restore_keys", "restore_incomplete", "mailbox"], CLOUD),
     "import": "reads canned rows the daemon never parses; test_walkthrough.py imports real files",
 }
 

@@ -139,7 +139,7 @@ trait Figures: Styled + Sized {
 impl Figures for Div {}
 
 /// The widest the details and the editor get.
-pub const COLUMN: Pixels = px(600.);
+pub const COLUMN: Rems = theme::at(600.);
 
 /// Keeps the part of a scrolling column that has keyboard focus in view; GPUI
 /// does not do that by itself. Wrap every direct child in [`Follow::part`].

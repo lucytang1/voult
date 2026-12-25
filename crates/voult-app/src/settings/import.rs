@@ -13,6 +13,7 @@ use voult_proto::app::{ImportPreview, Reply, Request};
 use super::common::{Closed, checkbox, muted, warning};
 use super::files::{just_asked, pick_file, read_recovery};
 use crate::daemon;
+use crate::theme;
 use crate::ui::keys::{SelectNext, SelectPrevious};
 use crate::ui::{self, DialogFocus};
 
@@ -275,7 +276,7 @@ impl ImportDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(220.))
+            .max_h(theme::at(220.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .children(lines.into_iter().map(ui::text));

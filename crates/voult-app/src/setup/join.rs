@@ -6,7 +6,7 @@ use gpui_component::input::InputState;
 use voult_proto::Code;
 use voult_proto::app::{JoinFailure, Joining, Provider, Request};
 
-use super::{Cancelled, centred, page};
+use super::{Cancelled, Sheet, centred, page};
 use crate::daemon;
 use crate::settings::common::{actions, muted, provider_name};
 use crate::settings::mailbox::{Connected, MailboxConnect, another_account};
@@ -222,7 +222,7 @@ impl JoinView {
         .detach();
     }
 
-    fn choose_way(&self, cx: &mut Context<Self>) -> Div {
+    fn choose_way(&self, cx: &mut Context<Self>) -> Sheet {
         let session = daemon::session(cx);
         // Already signed in, for example after a first try.
         let connected = session
@@ -263,7 +263,7 @@ impl JoinView {
     }
 
     /// The user said the numbers differ.
-    fn denied_view(&self, cx: &mut Context<Self>) -> Div {
+    fn denied_view(&self, cx: &mut Context<Self>) -> Sheet {
         let through = self.through;
         let who = match through {
             Some(_) => "Somebody else may have answered",
@@ -293,7 +293,7 @@ impl JoinView {
             )
     }
 
-    fn progress(&self, step: &Joining, cx: &mut Context<Self>) -> Div {
+    fn progress(&self, step: &Joining, cx: &mut Context<Self>) -> Sheet {
         let cancel = |label: &'static str, cx: &mut Context<Self>| {
             ui::button("cancel", label)
                 .focus(&self.first)
@@ -317,13 +317,13 @@ impl JoinView {
                 number,
                 confirmed: false,
             } => page("Compare the number", None)
-                .track_focus(&self.first)
                 .child(
                     ui::text(
                         "Does your other computer show this number, and did you press Allow \
                          there?",
                     )
-                    .text_center(),
+                    .text_center()
+                    .track_focus(&self.first),
                 )
                 .child(ui::number(number))
                 .children(self.error.clone().map(ui::error_line))

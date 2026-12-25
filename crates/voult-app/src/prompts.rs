@@ -258,15 +258,10 @@ impl Render for PromptView {
             dialog.extend(body);
             return dialog.into_any_element();
         }
-        div()
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap_3()
-            .p_6()
+        ui::column("prompt-column", theme::at(400.))
             .child(
                 div()
+                    .track_focus(&self.focus)
                     .id("title")
                     .role(Role::Heading)
                     .aria_label(self.title())
@@ -275,8 +270,15 @@ impl Render for PromptView {
                     .child(self.title()),
             )
             .children(body)
-            .child(div().flex_1())
-            .child(div().flex().justify_end().gap_2().child(deny).child(allow))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(deny)
+                    .child(allow),
+            )
             .into_any_element()
     }
 }

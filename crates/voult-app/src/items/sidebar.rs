@@ -7,6 +7,7 @@ use voult_core::FolderId;
 use voult_proto::app::{Reply, Request};
 
 use crate::daemon::{self, Listing};
+use crate::settings::common::Follow;
 use crate::shell::{Nav, Place};
 use crate::theme::{self, color};
 use crate::ui::{self, DialogFocus, DropdownMenu as _, PopupMenuItem};
@@ -35,6 +36,7 @@ pub struct Sidebar {
     dialogs: u64,
     /// The folders as last seen.
     folders: Vec<FolderId>,
+    follow: Follow,
     _subs: [Subscription; 2],
 }
 
@@ -66,6 +68,7 @@ impl Sidebar {
             busy: false,
             dialogs: 0,
             folders: Vec::new(),
+            follow: Follow::default(),
             _subs: subs,
         }
     }
@@ -94,10 +97,16 @@ impl Sidebar {
     ) {
         let focus = DialogFocus::open(window, cx);
         let input = super::common::input(window, cx, "Folder name", current);
-        let enter = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.submit(window, cx);
+        let enter = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.submit(window, cx),
+            InputEvent::Change => {
+                if let Some((_, Ask::Name { error, .. })) = &mut this.ask
+                    && error.take().is_some()
+                {
+                    cx.notify();
+                }
             }
+            _ => {}
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         self.ask = Some((
@@ -287,7 +296,7 @@ impl Render for Sidebar {
         let list = session.list.clone();
         let unfiled = list.items.iter().filter(|i| i.folder.is_none()).count();
         let place = self.nav.read(cx).place;
-        let folders: Vec<_> = list
+        let mut folders: Vec<Div> = list
             .folders
             .iter()
             .enumerate()
@@ -312,11 +321,36 @@ impl Render for Sidebar {
                     })
             })
             .collect();
+        if unfiled > 0 && !list.folders.is_empty() {
+            let row = self.entry(
+                "unfiled",
+                "folder",
+                "Unfiled",
+                Some(unfiled),
+                Place::Unfiled,
+                cx,
+            );
+            folders.push(div().flex().flex_col().flex_none().child(row));
+        }
+        if ready {
+            let new = ui::button("new-folder", "New folder")
+                .ghost()
+                .icon("plus")
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.name_dialog(None, "", window, cx)),
+                );
+            folders.push(div().flex().flex_none().child(new));
+        }
+        let folders = self.follow.parts(folders, window, cx);
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(theme::SIDEBAR)
+            .w(if theme::narrow(window) {
+                theme::at(150.)
+            } else {
+                theme::SIDEBAR
+            })
             .h_full()
             .p_2()
             .gap_1()
@@ -344,29 +378,8 @@ impl Render for Sidebar {
                     .m(px(-4.))
                     .p(px(4.))
                     .overflow_y_scroll()
-                    .children(folders)
-                    .when(unfiled > 0 && !list.folders.is_empty(), |d| {
-                        d.child(self.entry(
-                            "unfiled",
-                            "folder",
-                            "Unfiled",
-                            Some(unfiled),
-                            Place::Unfiled,
-                            cx,
-                        ))
-                    })
-                    .when(ready, |d| {
-                        d.child(
-                            div().flex().flex_none().child(
-                                ui::button("new-folder", "New folder")
-                                    .ghost()
-                                    .icon("plus")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.name_dialog(None, "", window, cx)
-                                    })),
-                            ),
-                        )
-                    }),
+                    .track_scroll(&self.follow.scroll)
+                    .children(folders),
             )
             .child(self.entry(
                 "trash",

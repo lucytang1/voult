@@ -167,7 +167,8 @@ impl Shell {
             .update(cx, |items, cx| items.focus_list(window, cx));
     }
 
-    fn sync_line(&self, sync: &SyncStatus) -> impl IntoElement + use<> {
+    /// Narrow windows have room for its icon and a few words of it at most.
+    fn sync_line(&self, sync: &SyncStatus, narrow: bool) -> impl IntoElement + use<> {
         let provider = match sync.mailbox {
             Some(Provider::Drive) => "Drive",
             Some(Provider::Dropbox) => "Dropbox",
@@ -192,6 +193,7 @@ impl Shell {
             .tab_index(0)
             .flex()
             .flex_none()
+            .when(narrow, |d| d.max_w(theme::at(120.)))
             .items_center()
             .gap_2()
             .h(theme::CONTROL)
@@ -205,15 +207,16 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| nav.update(cx, |nav, cx| nav.go(Place::Settings, cx)))
             .when(warn, |d| d.child(ui::icon("triangle-alert", tone)))
-            .child(text)
+            .child(div().min_w_0().truncate().child(text))
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let narrow = theme::narrow(window);
         let session = daemon::session(cx);
         let sync = session.read(cx).status.as_ref().map(|s| s.sync.clone());
         let search = div()
-            .w(theme::LIST - px(16.))
-            .flex_none()
+            .when(narrow, |d| d.flex_1().min_w_0())
+            .when(!narrow, |d| d.w(theme::at(304.)).flex_none())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // Down moves into the results.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -238,21 +241,24 @@ impl Shell {
             .h_full()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .w(theme::SIDEBAR - px(16.))
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Voult"),
-            )
+            .when(!narrow, |bar| {
+                bar.child(
+                    div()
+                        .w(theme::at(184.))
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Voult"),
+                )
+            })
             .child(search)
-            .child(div().flex_1())
-            .children(sync.map(|sync| self.sync_line(&sync)))
+            .when(!narrow, |bar| bar.child(div().flex_1()))
+            .children(sync.map(|sync| self.sync_line(&sync, narrow)))
             .child(
-                ui::button("lock", "Lock")
-                    .icon("lock")
-                    .ghost()
-                    .on_click(|_, _, cx| daemon::lock(cx)),
+                match narrow {
+                    true => ui::icon_button("lock", "lock", "Lock"),
+                    false => ui::button("lock", "Lock").icon("lock").ghost(),
+                }
+                .on_click(|_, _, cx| daemon::lock(cx)),
             )
             .when(ui::dialog_open(), |bar| {
                 // Over the title bar's own padding too, which is 1 rem.
@@ -365,7 +371,7 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .size_full()
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .children(self.recovery_lost(cx))
             .children(self.take_back_undone(cx))
             .children(self.notices(cx))

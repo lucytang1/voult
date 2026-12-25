@@ -16,6 +16,7 @@
 //!   text is not in the accessibility tree).
 //! - [`toast`], [`notice`], [`empty`], [`error_line`], [`heading`], [`number`],
 //!   [`nav_row`], [`item_row`], [`letter_tile`], [`icon`], [`ago`], [`date`].
+//! - [`column`]: a centred column that scrolls and follows the keyboard.
 //! - [`copy_secret`]: the only way to put a secret on the clipboard.
 //! - Names from other computers or browsers go through [`short_name`].
 //! - Text from a vault, a file or another computer is shown through [`shown`]
@@ -37,6 +38,7 @@ mod dialog;
 mod frame;
 mod icons;
 pub mod keys;
+mod scroll;
 mod secret;
 mod secret_buf;
 mod text;
@@ -48,6 +50,7 @@ pub use dialog::{Dialog, DialogFocus, SCRIM, dialog, dialog_open};
 pub use frame::{corners, frame, title_bar};
 pub use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 pub use icons::{Assets, icon};
+pub use scroll::column;
 pub use secret::{SecretEvent, SecretField};
 pub use text::{input, input_state, labelled, text_area, text_field, textarea_state};
 pub use toast::toast;

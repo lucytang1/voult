@@ -144,7 +144,7 @@ impl DevicesScreen {
                 None => {}
             }))
             .flex_1()
-            .min_h(px(96.))
+            .min_h(theme::at(96.))
             .child(rows);
         let signed_in = mailbox.filter(|p| *p != Provider::Folder).map(|p| {
             let (name, account) = match p {
@@ -161,7 +161,7 @@ impl DevicesScreen {
             .flex()
             .flex_col()
             .size_full()
-            .max_w(px(640.))
+            .max_w(theme::at(640.))
             .gap_3()
             .p_6()
             .child(ui::heading(format!("{name} was removed")))

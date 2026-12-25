@@ -7,8 +7,10 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::FocusTrapElement as _;
+use gpui_component::scroll::ScrollableElement as _;
 
 use super::keys::Back;
+use crate::settings::common::Follow;
 use crate::theme::{self, color};
 
 thread_local! {
@@ -114,7 +116,39 @@ impl ParentElement for Dialog {
 }
 
 impl RenderOnce for Dialog {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The body scrolls when the window is too low, following the keyboard;
+        // the title and the buttons stay.
+        let id = ElementId::Name(format!("dialog-{}", self.title).into());
+        let follow = window.use_keyed_state(id, cx, |_, _| Follow::default());
+        let parts = self
+            .body
+            .into_iter()
+            .map(|part| div().flex_none().child(part));
+        let (parts, scroll) = follow.update(cx, |follow, cx| {
+            let parts = follow.parts(parts.collect(), window, cx);
+            (parts, follow.scroll.clone())
+        });
+        let body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(
+                div()
+                    .id("dialog-body")
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .min_h_0()
+                    // Room for focus rings, which scrolling would clip.
+                    .m(px(-4.))
+                    .p(px(4.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .children(parts),
+            )
+            .vertical_scrollbar(&scroll);
         let card = div()
             .id("dialog")
             .role(Role::Dialog)
@@ -126,7 +160,8 @@ impl RenderOnce for Dialog {
             .flex()
             .flex_col()
             .gap_3()
-            .w(px(400.))
+            .w(theme::at(400.))
+            .max_w_full()
             .max_h_full()
             .p_6()
             .rounded(theme::WINDOW_RADIUS)
@@ -142,10 +177,12 @@ impl RenderOnce for Dialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             )
-            .children(self.body)
+            .child(body)
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .pt_2()
@@ -167,7 +204,7 @@ impl RenderOnce for Dialog {
             .child(card);
         let inset = gpui_component::window_paddings(window);
         let size = window.viewport_size();
-        let top = inset.top + theme::TITLE_BAR;
+        let top = inset.top + theme::TITLE_BAR.to_pixels(window.rem_size());
         deferred(
             anchored().position(point(inset.left, top)).child(
                 div()

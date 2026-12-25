@@ -84,6 +84,10 @@ impl ItemsScreen {
             .and_then(|id| rows.iter().find(|r| r.id == id));
         let elsewhere = hidden.map(|row| row.folder.map_or(Place::All, Place::Folder));
         let narrowed = moved || query != self.shown.query;
+        // Going somewhere else shows its list, unless an item is on its way.
+        if moved && self.coming.is_none() {
+            self.pane_open = false;
+        }
         self.shown.place = Some(place);
         self.shown.query = query;
         if let Some(there) = elsewhere {
@@ -258,6 +262,10 @@ impl ItemsScreen {
                     this.toggle(item, window, cx);
                 } else {
                     this.select(item, window, cx);
+                    if theme::narrow(window) && this.selected == [item] {
+                        this.pane_open = true;
+                        this.pane.focus(window, cx);
+                    }
                 }
             }));
         Some(element)
@@ -395,9 +403,10 @@ impl ItemsScreen {
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(theme::LIST)
-            .h_full()
+            .when(theme::narrow(window), |d| d.w_full().flex_1().min_h_0())
+            .when(!theme::narrow(window), |d| {
+                d.flex_none().w(theme::LIST).h_full()
+            })
             .p_1()
             .gap_1()
             .border_r_1()

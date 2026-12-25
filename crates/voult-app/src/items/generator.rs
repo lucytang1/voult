@@ -106,13 +106,14 @@ impl Generator {
         let boxes =
             sets.map(|(label, on, flip)| {
                 let this = cx.weak_entity();
-                div()
-                    .w(px(136.))
-                    .child(Checkbox::new(label).label(label).checked(on).on_click(
-                        move |&on, _, cx| {
+                div().w(theme::at(136.)).child(
+                    Checkbox::new(label)
+                        .label(label)
+                        .checked(on)
+                        .on_click(move |&on, _, cx| {
                             let _ = this.update(cx, |this, cx| this.set(cx, |o| flip(o, on)));
-                        },
-                    ))
+                        }),
+                )
             });
         div()
             .flex()
@@ -135,8 +136,8 @@ impl Render for Generator {
             };
             let bars = (0..4).map(|i| {
                 div()
-                    .w(px(24.))
-                    .h(px(4.))
+                    .w(theme::at(24.))
+                    .h(theme::at(4.))
                     .rounded(px(2.))
                     .bg(color(if i < score { tone } else { theme::BORDER }))
             });

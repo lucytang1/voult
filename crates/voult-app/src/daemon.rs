@@ -195,7 +195,8 @@ impl Session {
         cx.notify();
     }
 
-    /// The user asks for the daemon to be started again.
+    /// The user asks for the daemon to be started again: "Start Voult", or
+    /// opening the app once more.
     pub fn start_daemon(&mut self, cx: &mut Context<Self>) {
         self.start.store(true, Ordering::SeqCst);
         self.link = Link::Connecting;
@@ -399,6 +400,9 @@ fn connection(to_app: async_mpsc::UnboundedSender<Incoming>, start: &AtomicBool)
         match client::connect(Role::App) {
             Ok(mut stream) => {
                 started = None;
+                // A daemon that stops now was stopped on purpose (an upgrade,
+                // a removal, the user): only the user asks for another.
+                start.store(false, Ordering::SeqCst);
                 let (out, requests) = mpsc::channel::<Envelope<Request>>();
                 let Ok(mut writer) = stream.try_clone() else {
                     return;

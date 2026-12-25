@@ -30,9 +30,11 @@ GITHUB_PASSWORD = "pw-00-Xy7!quartz"
 def start(d, run, *args, small=False, **env):
     daemon = run("unlocked", *args)
     daemon.app(**env)
+    # One pane at a time: opening an item takes Enter, the list a step back.
+    d.narrow = small
     if small:
         d.eval("const w = global.get_window_actors()[0].meta_window; w.unmaximize(3);"
-               "w.move_resize_frame(true, 100, 80, 900, 600); true")
+               "w.move_resize_frame(true, 100, 80, 640, 480); true")
         time.sleep(0.5)
     wait_node(d, "Lock", "button")
     return daemon
@@ -71,6 +73,9 @@ def open_item(d, query, title):
     d.type(query)
     time.sleep(0.2)
     d.key("Down")
+    if d.narrow:
+        time.sleep(0.2)
+        d.key("Return")
     wait_node(d, title, "label")
 
 
@@ -323,6 +328,8 @@ def test_new(d, run):
     d.key("Return")
     wait_node(d, "All items, 41")
     assert daemon.seen("save")[-1]["fields"] == ["title", "type"]
+    wait_node(d, "Shed code", "label")
+    click(d, "Back to the list", "button")
     wait_node(d, "Shed code, Note")
 
 
@@ -534,7 +541,7 @@ def test_lock(d, run):
 
 
 def test_long(d, run):
-    """Long titles and names at 900x600."""
+    """Long titles and names at 640x480."""
     start(d, run, small=True)
     open_item(d, "very long", "A very long title that goes on and on until it cannot possibly fit in the list column")
     d.screenshot(OUT + "/long.png")
@@ -599,7 +606,7 @@ def test_untouched(d, run):
     daemon.request({"do": "save", "item": item_id(daemon, "Bank"), "fields": {
         "title": {"text": "Bank "}, "username": {"text": " sam.w"},
         "urls": {"urls": ["https://bank.example/login "]},
-        "sso": {"sso": [{"provider": "google", "account": "sam "}]}}})
+        "sso": {"sso": [{"provider": "google", "account": "sam.w "}]}}})
     open_item(d, "bank", "Bank ")
     d.key("ctrl+e")
     wait_node(d, "Edit item")

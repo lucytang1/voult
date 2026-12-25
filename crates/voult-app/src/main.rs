@@ -4,6 +4,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 mod daemon;
+mod harden;
 mod instance;
 mod items;
 mod prompts;
@@ -19,6 +20,7 @@ mod unlock;
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::*;
@@ -40,9 +42,16 @@ enum Mode {
     Unlock,
     Prompt,
 }
+impl Global for Mode {}
 
 fn main() {
     logger::init();
+    if let Err(error) = harden::no_core_dumps() {
+        LOG.warn(
+            format_args!("crash dumps stay on: {error}"),
+            logger::Metadata::new(),
+        );
+    }
     let mut args = std::env::args().skip(1);
     let mode = match (args.next().as_deref(), args.next()) {
         (None, _) => Mode::Main,
@@ -70,7 +79,9 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_component::init(cx);
-            theme::apply(cx);
+            theme::load(cx);
+            cx.set_global(mode);
+            cx.on_text_scale_factor_change(rescale).detach();
             ui::bind_keys(cx);
             daemon::start(cx, mode == Mode::Main);
             cx.on_action(|_: &ui::keys::Lock, cx| daemon::lock(cx));
@@ -99,6 +110,13 @@ fn main() {
 /// with a token handed to it, but GNOME focuses new windows: replace ours,
 /// unless that would lose typed text.
 fn bring_forward(cx: &mut App) {
+    // Opening the app is asking for Voult: start its daemon if it is gone.
+    let session = daemon::session(cx);
+    session.update(cx, |s, cx| {
+        if matches!(s.link, daemon::Link::Down(_)) {
+            s.start_daemon(cx);
+        }
+    });
     let old = cx.windows();
     if let Some(window) = old.first() {
         let done = window.update(cx, |_, window, cx| {
@@ -118,15 +136,56 @@ fn bring_forward(cx: &mut App) {
     }
 }
 
-fn open(mode: Mode, cx: &mut App) {
-    // The window's size includes the client-side shadow around it.
+/// The size a window opens with, larger with larger text while the screen has
+/// room. It includes the client-side shadow around the window.
+fn window_size(mode: Mode, cx: &App) -> Size<Pixels> {
     let (width, height) = match mode {
         Mode::Main => (1100., 720.),
         Mode::Unlock => (360., 420.),
         Mode::Prompt => (400., 360.),
     };
+    let scale = cx.text_scale_factor();
     let margin = 40.;
-    let bounds = Bounds::centered(None, size(px(width + margin), px(height + margin)), cx);
+    let mut wanted = size(px(width * scale + margin), px(height * scale + margin));
+    // Wayland names no primary display. The room kept free is for the desktop's
+    // bar; what no longer fits scrolls.
+    let screen = cx
+        .primary_display()
+        .or_else(|| cx.displays().into_iter().next());
+    // The main window is resizable and the desktop places it.
+    if let Some(screen) = screen.filter(|_| mode != Mode::Main) {
+        let room = screen.bounds().size;
+        wanted = wanted.min(&size(room.width, room.height - px(64.)));
+    }
+    wanted
+}
+
+/// The desktop's text size changed (also: was read, shortly after the start).
+/// The small windows are not resizable by hand, so they grow here.
+fn rescale(cx: &mut App) {
+    theme::apply(cx);
+    cx.refresh_windows();
+    let mode = *cx.global::<Mode>();
+    if mode == Mode::Main {
+        return;
+    }
+    // Right after the start the window may not be configured yet, and a resize
+    // then is lost, so ask a little later.
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(250))
+            .await;
+        cx.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, cx| window.resize(window_size(mode, cx)));
+            }
+        });
+    })
+    .detach();
+}
+
+fn open(mode: Mode, cx: &mut App) {
+    let bounds = Bounds::centered(None, window_size(mode, cx), cx);
     let title = match mode {
         Mode::Main => "Voult",
         Mode::Unlock => "Unlock Voult",
@@ -135,7 +194,7 @@ fn open(mode: Mode, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // Unlike the bounds, the minimum is of the visible frame.
-        window_min_size: (mode == Mode::Main).then(|| size(px(900.), px(600.))),
+        window_min_size: (mode == Mode::Main).then(|| size(px(640.), px(480.))),
         is_resizable: mode == Mode::Main,
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),

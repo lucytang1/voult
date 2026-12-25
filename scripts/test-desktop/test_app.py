@@ -186,8 +186,11 @@ class Daemon:
                 fields = {"title": {"text": item["title"]}}
                 if item["kind"] == "note":
                     fields["type"] = {"text": "note"}
-                if item["username"]:
-                    fields["username"] = {"text": item["username"]}
+                # The daemon keeps one account per item: where the sample vault
+                # names another one to sign in with, that is the username.
+                account = next((m["account"] for m in item["sso"] if m["account"]), "")
+                if account or item["username"]:
+                    fields["username"] = {"text": account or item["username"]}
                 if item["urls"]:
                     fields["urls"] = {"urls": item["urls"]}
                 if item["sso"]:
@@ -375,6 +378,32 @@ def names(d):
     return {n for _, n, _ in nodes(d)}
 
 
+def focused(d):
+    """(role, name, node) of what has the keyboard, or None."""
+    state = atspi(d).StateType.FOCUSED
+    for role, name, node in nodes(d):
+        try:
+            if node.get_state_set().contains(state):
+                return role, name, node
+        except Exception:  # a node that went away
+            pass
+    return None
+
+
+def tab_to(d, name, most=80):
+    """Moves the keyboard to `name`, which also scrolls it into view."""
+    wait_node(d, name)
+    seen = []
+    for _ in range(most):
+        d.key("Tab")
+        time.sleep(0.08)
+        got = focused(d)
+        if got and got[1] == name:
+            return got
+        seen.append(got and got[1])
+    raise AssertionError("Tab does not reach %r: %s" % (name, seen))
+
+
 # -- tests ----------------------------------------------------------------
 
 
@@ -462,6 +491,33 @@ def test_starts_daemon(d, run):
         with open(pid) as f:
             # Detached from the app, so it is ours to stop: exactly this one.
             os.kill(int(f.read()), 15)
+
+
+def test_stopped_daemon_stays_stopped(d, run):
+    """An upgrade, removal or the user stops the daemon: an open window must not
+    bring it back. "Start Voult" and opening the app again do."""
+    daemon = run("locked")
+    marker = os.path.join(d.root, "started")
+    script = os.path.join(d.root, "mark-start")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\necho x >> %s\n" % marker)
+    os.chmod(script, 0o700)
+    starts = lambda: len(open(marker).readlines()) if os.path.exists(marker) else 0
+    daemon.app(VOULT_DAEMON=script)
+    wait_node(d, "Master password")
+    daemon.proc.terminate()
+    daemon.proc.wait(5)
+    wait_node(d, "Voult is not running")
+    time.sleep(3)
+    assert starts() == 0, "the open window started a daemon that was stopped"
+    click(d, "Start Voult", "button")
+    d.wait(lambda: starts() >= 1, 10)
+    # Opening the app again is the other way to ask.
+    time.sleep(6)
+    before = starts()
+    other = d.spawn([APP])
+    assert other.wait(10) == 0
+    d.wait(lambda: starts() > before, 10)
 
 
 def test_lock(d, run):
@@ -554,6 +610,7 @@ def test_recovery(d, run):
     for path, text in ((bad, "%PDF nothing"), (good, "%PDF VOULT-RECOVERY-V2")):
         with open(path, "w") as f:
             f.write(text)
+    click(d, "Forgot password?", "button")
     click(d, "Use recovery file", "button")
     wait_node(d, "Choose file…", "button")
     # A replaced file no longer opens anything: not "the one you set up with".
@@ -668,6 +725,8 @@ def test_chooser_left_open(d, run):
         click(d, "Choose file…", "button")
         time.sleep(1.0)
 
+    click(d, "Forgot password?", "button")
+
     click(d, "Use recovery file", "button")
     choose()
     d.wait_window("Open File", 30)
@@ -682,6 +741,7 @@ def test_chooser_left_open(d, run):
         assert not choosers()
         click(d, "Back", "button")
         wait_node(d, "Master password")
+        click(d, "Forgot password?", "button")
         click(d, "Use recovery file", "button")
         choose()
         choose()  # a second try from the same step
@@ -707,6 +767,23 @@ def test_chooser_left_open(d, run):
         time.sleep(1.0)
     wait_node(d, "New master password")
     assert len(daemon.seen("check_recovery_file")) == 1, "a late answer was read"
+
+
+def test_resize_keeps_typing(d, run):
+    """Narrowing the window in the middle of typing loses neither the text nor
+    the keyboard."""
+    daemon = run("unlocked", fake=True)
+    daemon.app()
+    d.key("ctrl+n")
+    wait_node(d, "New item")
+    d.type("Zoo ")
+    d.eval("const w = global.get_window_actors()[0].meta_window; w.unmaximize(3);"
+           "w.move_resize_frame(true, 100, 80, 640, 480); true")
+    d.type("pass")
+    time.sleep(0.8)
+    d.type(" two")
+    d.key("Return")
+    wait_node(d, "Zoo pass two", "label")
 
 
 def test_unlock_window(d, run):
@@ -794,11 +871,11 @@ def test_single_instance(d, run):
 
 
 def test_states(d, run):
-    """900x600, sync line, notice, daemon loss and return."""
+    """640x480, sync line, notice, daemon loss and return."""
     daemon = run("unlocked", "--sync", "sign_in_needed", fake=True)
     daemon.app()
     d.eval("const w = global.get_window_actors()[0].meta_window; w.unmaximize(3);"
-           "w.move_resize_frame(true, 100, 80, 900, 600); true")
+           "w.move_resize_frame(true, 100, 80, 640, 480); true")
     wait_node(d, "Sign in to Drive again", "button")
     daemon.control("notice", notice="password_changed_elsewhere", device_name="Desktop")
     wait_node(d, "Your Voult password was changed on Desktop.")
@@ -953,6 +1030,7 @@ def test_escape(d, run):
     """Esc goes one step back, keeps typed text, and only then dismisses."""
     daemon = run("locked")
     app = daemon.app("--unlock", title="Unlock Voult")
+    click(d, "Forgot password?", "button", window="Unlock Voult")
     click(d, "Use recovery file", "button", window="Unlock Voult")
     wait_node(d, "Choose file\u2026", "button")
     d.key("Escape")
@@ -967,6 +1045,7 @@ def test_one_chooser(d, run):
     daemon = run("locked")
     data = daemon.recovery_pdf()  # before the window, which closes on an unlock
     app = daemon.app("--unlock", title="Unlock Voult")
+    click(d, "Forgot password?", "button", window="Unlock Voult")
     click(d, "Use recovery file", "button", window="Unlock Voult")
     wait_node(d, "Choose file\u2026", "button")
     d.key("Return")
@@ -998,6 +1077,145 @@ def test_list_states(d, run):
     daemon.control("fail", do="list")
     click(d, "Try again", "button")
     wait_node(d, "All items, 39")
+
+
+def test_lock_reason(d, run):
+    """The unlock form says why Voult is locked."""
+    daemon = run("unlocked", fake=True)
+    daemon.app()
+    wait_node(d, "Lock", "button")
+    daemon.control("lock", by="idle")
+    wait_node(d, "Locked after a while without use.")
+    d.screenshot(OUT + "/locked-idle.png")
+    for by, words in (("screen", "Locked with your screen."),
+                      ("sleep", "Locked when the computer went to sleep.")):
+        daemon.control("unlock")
+        wait_node(d, "Lock", "button")
+        daemon.control("lock", by=by)
+        wait_node(d, words)
+    d.type(PASSWORD)
+    d.key("Return")
+    wait_node(d, "Lock", "button")
+    d.key("ctrl+l")
+    wait_node(d, "You locked Voult.")
+
+
+ONLY_COPY = ("This vault is nowhere else: no other computer and no Drive or Dropbox. "
+             "Everything in it will be lost.")
+SURE = "I understand this cannot be undone"
+
+
+def test_remove_here_locked(d, run):
+    """Forgot the password, no recovery file: two deliberate steps, and Enter
+    alone never deletes."""
+    daemon = run("locked", fake=True)
+    daemon.app()
+    click(d, "Forgot password?", "button")
+    wait_node(d, "Use recovery file", "button")
+    d.screenshot(OUT + "/forgot.png")
+    click(d, "Remove from this computer\u2026", "button")
+    wait_node(d, ONLY_COPY)
+    d.screenshot(OUT + "/remove-only-copy.png")
+    d.key("Return")  # "Cancel" has the keyboard
+    gone(d, SURE)
+    assert not daemon.seen("remove_vault_here")
+    click(d, "Remove from this computer\u2026", "button")
+    click(d, "Remove from this computer", "button")  # not ticked yet
+    time.sleep(0.5)
+    assert not daemon.seen("remove_vault_here")
+    click(d, SURE, "check box")
+    click(d, "Remove from this computer", "button")
+    wait_node(d, "Welcome to Voult")
+    assert len(daemon.seen("remove_vault_here")) == 1
+    assert daemon.state() == "none"
+
+
+def test_remove_here_settings(d, run):
+    """From Settings, with a mailbox: says what stays instead of warning."""
+    daemon = run("unlocked", "--sync", "synced", fake=True)
+    daemon.app()
+    click(d, "Settings", "button")
+    tab_to(d, "Remove from this computer\u2026")
+    d.key("Return")
+    wait_node(d, "Your other computers, and what is in Drive or Dropbox, stay as they are. "
+                 "To get the vault back here, add this computer again.")
+    assert not find(d, ONLY_COPY)
+    d.screenshot(OUT + "/remove-settings.png")
+    d.key("Escape")
+    gone(d, SURE)
+    assert daemon.state() == "unlocked" and not daemon.seen("remove_vault_here")
+
+
+def test_never_sites(d, run):
+    """The "Never for this site" list, with Remove."""
+    daemon = run("unlocked", fake=True)
+    daemon.app()
+    click(d, "Settings", "button")
+    tab_to(d, "Remove https://bank.example")
+    d.screenshot(OUT + "/never-sites.png")
+    d.key("Return")
+    gone(d, "https://bank.example")
+    assert find(d, "https://forum.example")
+    assert daemon.seen("forget_never_site") == [
+        {"do": "forget_never_site", "origin": "https://bank.example"}]
+    daemon.control("never", sites=[])
+    gone(d, "Never for this site")
+
+
+def test_folder_name_taken(d, run):
+    """A folder name that is taken is said under the field, until it is edited."""
+    daemon = run("unlocked", fake=True)
+    daemon.app()
+    click(d, "New folder", "button")
+    d.type(" work ")
+    d.key("Return")
+    wait_node(d, "You already have a folder with that name.")
+    d.screenshot(OUT + "/folder-taken.png")
+    d.type("shop")
+    gone(d, "You already have a folder with that name.")
+    d.key("Return")
+    gone(d, "New folder name")
+
+
+def test_short_password(d, run):
+    """Eight characters, said while typing, for a new vault."""
+    daemon = run("none", fake=True)
+    daemon.app()
+    click(d, "Create a new vault", "button")
+    d.type("short77")
+    wait_node(d, "Use at least 8 characters.")
+    d.screenshot(OUT + "/short-password.png")
+    d.key("Return")
+    d.type("short77")
+    d.key("Return")
+    time.sleep(0.5)
+    assert not daemon.seen("prepare_vault")
+    click(d, "Master password", "password text")
+    d.key("ctrl+a")
+    d.type("eight888")
+    gone(d, "Use at least 8 characters.")
+
+
+def test_crash_leaves_no_dump(d, run):
+    """A crash writes no memory anywhere, and starts no crash handler."""
+    daemon = run("unlocked")
+    app = daemon.app()
+    wait_node(d, "Lock", "button")
+    pid = session_pid(d, "voult-app")
+    with open("/proc/%d/limits" % pid) as f:
+        core = next(line.split() for line in f if line.startswith("Max core file size"))
+    # Zero would be ignored by a handler such as apport; one stops the kernel.
+    assert core[4:6] == ["1", "1"], core
+    reports = set(os.listdir("/var/crash")) if os.path.isdir("/var/crash") else set()
+    assert app.pid == pid, (app.pid, pid)
+    os.kill(pid, signal.SIGABRT)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGABRT, status
+    assert not os.WCOREDUMP(status), "the kernel wrote a core dump"
+    app.returncode = -signal.SIGABRT
+    if os.path.isdir("/var/crash"):
+        new = [f for f in set(os.listdir("/var/crash")) - reports if "voult" in f]
+        assert not new, new
 
 
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}

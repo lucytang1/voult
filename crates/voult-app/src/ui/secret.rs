@@ -123,6 +123,10 @@ impl SecretField {
         self.buf.is_empty()
     }
 
+    pub fn chars(&self) -> usize {
+        self.buf.as_str().chars().count()
+    }
+
     pub fn matches(&self, other: &Self) -> bool {
         self.buf.as_str() == other.buf.as_str()
     }
@@ -310,7 +314,7 @@ impl Render for SecretField {
             div()
                 .flex_none()
                 .w(px(1.))
-                .h(px(16.))
+                .h(crate::theme::at(16.))
                 .when(focused, |d| d.bg(color(theme::TEXT)))
         };
         let (eye, name) = match self.revealed {

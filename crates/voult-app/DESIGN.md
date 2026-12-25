@@ -16,7 +16,7 @@ When the vault is locked, the main window shows the unlock form in place. When i
 |---|---|
 | `daemon.rs` | One connection. Requests from any view as `cx`-friendly tasks, events as an entity views observe. Reconnects. Replies arriving after a lock are dropped |
 | `theme.rs` | The only place with colours, sizes and type. Plan 11.3 tokens |
-| `ui/` | Small shared pieces: window frame with title bar, `TextField`, `SecretField`, buttons, rows, dialog, toast, empty state, menu |
+| `ui/` | Small shared pieces: window frame with title bar, `TextField`, `SecretField`, buttons, rows, dialog, toast, empty state, menu, and the centred column that scrolls and follows the keyboard |
 | `unlock.rs`, `setup.rs`, `prompts.rs` | Unlock, first run, join and browser prompts |
 | `items/` | Sidebar, list, details, editor, history, trash, merge |
 | `settings/` | Settings, devices, recovery file, import, export |
@@ -30,6 +30,7 @@ Dark, quiet, dense enough to scan. The palette from plan 11.3, unchanged. One ac
 - **Type:** Inter 400/500/600. 13 px body, 12 px secondary, 15 px section titles, 20 px one title per screen. Line height 1.45. Passwords, codes and numbers to compare use tabular figures, spaced for reading aloud.
 - **Space:** a 4 px grid. Rows 36 px (48 px for two lines), controls 32 px, side padding 12 px in lists and 24 px in details.
 - **Structure through space and one hairline**, not boxes. Sidebar on `panel`, list on `ground`, details on `ground`. Hover is a small lift in background; selected rows use the accent fill with `text` colour and a 2 px accent-text marker at the left.
+- **Text size:** the sizes above are at the desktop's factor 1. Type, spacing and control sizes are rems, so they follow its text scaling; corners and hairlines stay in px. Below 60 rem of width the list and the details take turns. At 640x480 and at 200% nothing may be cut off or out of the keyboard's reach (`scripts/test-desktop/test_keyboard.py`).
 - **Corners** 6 px on controls, 10 px on windows and dialogs.
 - **Focus** is always visible: 2 px ring in accent text, 2 px offset, keyboard only.
 - **Motion:** at most 150 ms, opacity and position only, none when reduced motion is on.
