@@ -757,22 +757,33 @@ What changed in this plan because of M0: 4.2 (discovery crate, GPUI features), 8
 
 `voult-core`: crypto, frames, graph, fold, membership, items, matching, generator, recovery file.
 
-- [ ] Property test: random operations on 2 to 5 simulated devices, delivered in random order with duplicates, always give identical state. At least 100,000 cases in a nightly run, a smaller set per commit
-- [ ] The same for random `Add`, `Remove`, `Epoch` and `Reset`; a removed device can never open a later epoch
-- [ ] Every row of 6.3 and every rule of 7.2 has a named test
-- [ ] Known-answer vectors for every derivation and for frame encoding
-- [ ] Fuzz targets for frame, pack, recovery PDF and import parsing
-- [ ] Ported recovery PDF tests pass, including the poppler and Ghostscript checks when installed
+- [x] Property test: random operations on 2 to 5 simulated devices, delivered in random order with duplicates, always give identical state. At least 100,000 cases in a nightly run, a smaller set per commit
+  - 2026-12-25: 100,000 cases passed, `VOULT_CASES=100000`, `edits_delivered…` in `crates/voult-core/tests/convergence.rs`.
+- [x] The same for random `Add`, `Remove`, `Epoch` and `Reset`; a removed device can never open a later epoch
+  - 2026-12-25: 100,000 cases each passed for `membership_changes…` and for the three attacker tests in `tests/adversary.rs` (stolen computers, a replaced file, and both). Two of those were run as 20 pieces of 5,000 consecutive seeds.
+- [x] Every row of 6.3 and every rule of 7.2 has a named test
+  - 2026-12-25: checked row by row; the rules of 7.2 are `rule_1…` to `rule_7…`.
+- [x] Known-answer vectors for every derivation and for frame encoding
+  - 2026-12-25: the vectors are generated separately by `vectors.py` and compared in the unit tests.
+- [x] Fuzz targets for frame, pack, recovery PDF and import parsing
+  - 2026-12-25: nine targets, 60 seconds each, no crash.
+- [x] Ported recovery PDF tests pass, including the poppler and Ghostscript checks when installed
+  - 2026-12-25: 60 passed with both tools installed.
 
 ### M2. Daemon and storage
 
 `voult-store`, `voult-proto`, `voultd`, `voult-cli`; create, unlock, lock, edit, password change, recovery on one computer.
 
-- [ ] Killing the daemon during writes, repeated 1,000 times, never loses an acknowledged edit or corrupts the store
+- [x] Killing the daemon during writes, repeated 1,000 times, never loses an acknowledged edit or corrupts the store
+  - 2026-12-25: 1,040 kills, nothing lost.
 - [ ] Locking the screen, sleeping and going idle each lock the vault on GNOME
-- [ ] After locking, a memory dump taken with elevated rights contains no known test password or epoch key
-- [ ] Searching the data directory for known test titles and passwords finds nothing
-- [ ] 20,000 frames open within the budget in 6.4
+  - **Not verified on a real desktop.** The daemon locks on each signal sent over a private D-Bus session; a real screen lock and a real sleep are left for the user.
+- [x] After locking, a memory dump taken with elevated rights contains no known test password or epoch key
+  - 2026-12-25: `memory.py` passed, including after joining and restoring. The only key material left is the network identity, which 5.3 allows.
+- [x] Searching the data directory for known test titles and passwords finds nothing
+  - 2026-12-25: `disk.py` passed.
+- [x] 20,000 frames open within the budget in 6.4
+  - 2026-12-25: 317 ms against a limit of 500 ms.
 
 ### M3. App
 
