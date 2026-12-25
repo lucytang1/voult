@@ -33,15 +33,43 @@ jobs:
       - run: rustup show
       - run: cargo test -p voult-core -p voult-proto -p voult-store --features voult-core/testkit
 
-  # Every device order must converge: 100,000 random histories a night.
+  extension:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  # Every device order must converge: 100,000 random histories a night for each
+  # test. Together they take about ten CPU hours, so each gets its own machine.
   convergence:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: convergence, test: edits_delivered }
+          - { suite: convergence, test: membership_changes }
+          - { suite: adversary, test: a_replaced_file_alone }
+          - { suite: adversary, test: stolen_computers_without_a_file }
+          - { suite: adversary, test: stolen_computers_with_a }
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo test --release -p voult-core --features testkit --test convergence --test adversary
+      # A renamed test must fail here, not match nothing and pass.
+      - run: |
+          set -o pipefail
+          cargo test --release -p voult-core --features testkit --test ${{ matrix.suite }} -- ${{ matrix.test }} | tee run.log
+          grep -q "1 passed" run.log
         env:
           VOULT_CASES: "100000"
           VOULT_THREADS: "4"
