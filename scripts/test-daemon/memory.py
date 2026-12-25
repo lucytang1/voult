@@ -302,7 +302,7 @@ def local_sessions(world, found, recovery):
     done.append(world.session("forgotten password", MASTER_4))
 
     world.restart()
-    world.ask("app", "take_back_control", file=recovery, keep=[], password=MASTER_4)
+    world.ask("app", "take_back_control", file=recovery, keep=[], history=[], password=MASTER_4)
     world.ask("app", "list")
     done.append(world.session("take back control", MASTER_4))
     return done, recovery
@@ -317,7 +317,7 @@ def again(world, found, recovery):
     def session(label, password):
         done.append(world.session(f"again: {label}", password))
 
-    world.ask("app", "take_back_control", file=recovery, keep=[], password=MASTER_4)
+    world.ask("app", "take_back_control", file=recovery, keep=[], history=[], password=MASTER_4)
     session("take back control", MASTER_4)
     found["master password 6"] = MASTER_6
     world.ask("app", "reset_password", file=recovery, new=MASTER_6)
@@ -383,7 +383,7 @@ def mailbox_sessions(a, b, c, found, recovery):
     a.ask("app", "remove_device", device=removed)
     b.wait("removed", lambda: b.ask("app", "status")["state"] == "removed", sync=[a, b])
     a.lock_and_scan("removed the other, locked")
-    b.ask("app", "take_back_control", file=recovery, keep=[], password=MASTER_4)
+    b.ask("app", "take_back_control", file=recovery, keep=[], history=[], password=MASTER_4)
     b.folder_mailbox()
     b.wait("uploaded", lambda: b.ask("app", "status")["sync"]["state"] == "synced", sync=[b])
     done.append(b.session("a removed computer takes back control", MASTER_4))
@@ -396,7 +396,7 @@ def mailbox_sessions(a, b, c, found, recovery):
     c.folder_mailbox()
     found["master password 5"] = MASTER_5
     c.ask("app", "prepare_restore", file=recovery,
-          device_name=found.new("restoring computer", "Dev3"), password=MASTER_5)
+          device_name=found.new("restoring computer", "Dev3"), password=MASTER_5, partial=False)
     c.ask("app", "commit_setup")
     assert c.ask("app", "list")["items"]
     done.append(c.session("restore from the mailbox", MASTER_5))

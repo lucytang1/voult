@@ -257,12 +257,12 @@ def run(world, found):
                       f"{row[0]},https://imp.example.com,{row[1]},{row[2]},{row[3]}\n").encode())
     ask("app", "preview_import", path=path)
     ask("app", "commit_import", include_duplicates=False)
-    ask("app", "export", path=world.path("out.voult"), kind="voult", password=MASTER_1)
-    ask("app", "export", path=world.path("out.csv"), kind="csv", password=MASTER_1)
+    ask("app", "export", path=world.path("out.voult"), kind="voult", password=MASTER_1, overwrite=False)
+    ask("app", "export", path=world.path("out.csv"), kind="csv", password=MASTER_1, overwrite=False)
 
     # -- wrong passwords
     refused("app", "wrong_password", "export", path=world.path("no.csv"), kind="csv",
-            password=WRONG)
+            password=WRONG, overwrite=False)
     refused("app", "wrong_password", "change_password", current=WRONG, new=MASTER_2)
     ask("app", "lock")
     refused("app", "wrong_password", "unlock", password=WRONG)
