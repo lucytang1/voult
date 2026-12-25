@@ -717,6 +717,13 @@ Not carried over from the old apps, on purpose: site icons (fetching them tells 
 
 **Delete in M8:** those four, plus `scripts/build-release.sh`, `scripts/build-vault-core.sh`, `scripts/bundle-cloud-env.sh`, `resources/Info.plist`, the old `release.yml`, and superseded docs. Check for unported behaviour first, and rewrite `AGENTS.md` and `README.md` in the same change.
 
+**Dropped on purpose, found by that check (2026-12-25).** The old code is in git history before the commit that removes it.
+
+- Site icons. Fetching one tells the site, or an icon service, which logins you have. Items show a letter tile.
+- An item needs only a name; it used to need a password or a sign-in method.
+- A folder renamed on one computer while another deletes it comes back, like an edited item in 6.3. It used to stay deleted.
+- The popup no longer names the vault: there is only one (D10).
+
 ---
 
 ## 14. Phases
@@ -822,28 +829,42 @@ What changed in this plan because of M0: 4.2 (discovery crate, GPUI features), 8
 
 Join protocol, network carrier, live sync.
 
-- [ ] Joining works with no internet connection
-- [ ] A test proxy that swaps keys produces different numbers on the two screens
-- [ ] An edit appears on the other computer within 2 s, including while that computer is locked and later unlocked
-- [ ] Concurrent edits show the "Two versions" choice and settle identically
+- [x] Joining works with no internet connection
+  - 2026-12-25: `scripts/test-lan/test_daemon_lan.py`, two virtual computers on a network with no way out. Not verified on real Wi-Fi.
+- [x] A test proxy that swaps keys produces different numbers on the two screens
+  - 2026-12-25: `scripts/test-lan/test_daemon_lan.py`, "somebody in the middle", and `crates/voultd/src/sync/mitm.rs`.
+- [x] An edit appears on the other computer within 2 s, including while that computer is locked and later unlocked
+  - 2026-12-25: `scripts/test-lan/test_daemon_lan.py`, 1.00 s for the slowest of four.
+- [x] Concurrent edits show the "Two versions" choice and settle identically
+  - 2026-12-25: `scripts/test-sync/test_two_daemons.py` for settling, `scripts/test-desktop/test_items.py` for the choice.
 
 ### M6. Mailbox
 
 Drive, then Dropbox; mailbox joining; sync status.
 
-- [ ] Walkthroughs 2 and 6 pass
-- [ ] Two computers that are never online together converge
-- [ ] Deleting all mailbox files heals without user action
-- [ ] Interrupting every step of upload and pack merging loses nothing
-- [ ] An expired sign-in shows one clear request, and local use continues
+- [x] Walkthroughs 2 and 6 pass
+  - 2026-12-25: `second` in `scripts/test-desktop/test_walkthrough.py`; every computer lost in `scripts/test-sync/test_two_daemons.py` `drive` and `restore` in `test_settings.py`. Against a stand-in for Drive and Dropbox. **The real services are not verified.**
+- [x] Two computers that are never online together converge
+  - 2026-12-25: `apart` in `scripts/test-sync/test_mailbox.py`.
+- [x] Deleting all mailbox files heals without user action
+  - 2026-12-25: `wiped` in `scripts/test-sync/test_mailbox.py`.
+- [x] Interrupting every step of upload and pack merging loses nothing
+  - 2026-12-25: `killed` in `scripts/test-sync/test_mailbox.py`, kill -9 at every request.
+- [x] An expired sign-in shows one clear request, and local use continues
+  - 2026-12-25: `expired` in `scripts/test-sync/test_mailbox.py`.
 
 ### M7. Removal and hardening
 
-- [ ] Removing a computer rotates keys; the removed one receives nothing new by either route
-- [ ] Mutual removal followed by **Take back control** restores a working vault
-- [ ] A computer restored from an old backup syncs cleanly
-- [ ] A log audit finds none of the values listed in section 12
+- [x] Removing a computer rotates keys; the removed one receives nothing new by either route
+  - 2026-12-25: `removed` in `scripts/test-sync/test_mailbox.py` for the mailbox, `scripts/test-lan/test_daemon_lan.py` for the network (28 frames before, 28 after).
+- [x] Mutual removal followed by **Take back control** restores a working vault
+  - 2026-12-25: `mutual` in `scripts/test-sync/test_mailbox.py`.
+- [x] A computer restored from an old backup syncs cleanly
+  - 2026-12-25: `old_copy` in `scripts/test-sync/test_mailbox.py`.
+- [x] A log audit finds none of the values listed in section 12
+  - 2026-12-25: every end-to-end script ends with one.
 - [ ] External review of the join protocol, membership rules, key handling and native messaging. Findings fixed or documented
+  - **Not done.** Only an internal review by a separate agent; its five findings are fixed or listed in section 12. Until somebody outside reviews it, the release is labelled beta (section 15).
 
 ### M8. Release
 

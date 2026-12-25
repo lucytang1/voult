@@ -1,6 +1,6 @@
 //! `log` facade integration.
 //!
-//! Actix, SeaORM/SQLx, and other dependencies emit through the `log` crate.
+//! Dependencies emit through the `log` crate.
 //! Installing this bridge lets those records use the same filter, formatter,
 //! and stderr sink as first-party calls. There can only be one global `log`
 //! backend, so [`install`] is guarded by `Once` and tolerates an already
@@ -33,20 +33,6 @@ impl log::Log for LogBackend {
         // target (module path) as the context. This is the one place where a
         // context is derived rather than hardcoded by the call site.
         let message = record.args().to_string();
-
-        // Some dependencies put structured or space-separated payloads in
-        // `record.args()`. Target-specific formatters turn those into a normal
-        // message + metadata pair; unrecognised records pass through unchanged.
-        if let Some(event) = crate::formatter::format(record.target(), &message) {
-            format::write_line(
-                level,
-                record.target(),
-                &event.message,
-                &event.metadata,
-                format::color_enabled(),
-            );
-            return;
-        }
 
         format::write_line(
             level,
@@ -131,7 +117,7 @@ mod tests {
             assert!(passes(target, log::Level::Warn), "{target}");
         }
         assert!(!passes("cosmic_text::shape", log::Level::Info));
-        assert!(passes("sqlx::query", log::Level::Info));
+        assert!(passes("other", log::Level::Info));
     }
 
     #[test]
