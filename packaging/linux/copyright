@@ -7,7 +7,8 @@ License: none
  No licence has been chosen for Voult yet. All rights are reserved.
  .
  The programs statically link Rust libraries, which stay under their own
- licences.
+ licences. They are listed with their licence texts in
+ /usr/share/doc/voult/THIRD-PARTY-LICENSES.gz.
 
 Files: usr/bin/voult-app
 Comment: the Inter font is embedded in this program.

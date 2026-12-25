@@ -483,7 +483,7 @@ The rules of 7.2 were attacked on paper, with a separate Python model and with r
 | A restore stops when part of the log is missing from the mailbox or cannot be read, says so, and goes on only if the user then chooses **Restore what is here** | Part of a log can bring back a removed computer or a replaced recovery file, so it is never done silently. Refusing outright could lock somebody out for good, if their last computer died between two uploads |
 | The Welcome is not sealed again inside the authenticated connection, and N writes nothing before its user confirms the number too | The connection is already encrypted end to end; the check has to happen on both screens |
 
-**Accepted limits**, all in section 9 of the design file. The important ones: somebody with the *current* file and the mailbox owns the vault; a removed computer or a replaced file that still reaches the mailbox can shut computers out until the current file is used, which is why removing a stolen computer asks the user to sign it out of Drive or Dropbox; "Take back control" can be undone by a later or simultaneous one, and the app says when that happened.
+**Accepted limits**, all in section 9 of the design file. The important ones: somebody with the *current* file and the mailbox owns the vault; a removed computer or a replaced file that still reaches the mailbox can shut computers out until the current file is used, which is why removing a stolen computer asks the user to sign it out of Drive or Dropbox; "Take back control" can be undone by a later or simultaneous one, and the app says when that happened; vouching for a computer covers only the changes that this computer had received; a removed computer that syncs only over the local network is refused there and not told why, so it stays usable with its old data until its user notices that nothing arrives.
 
 ---
 
@@ -672,11 +672,12 @@ Not carried over from the old apps, on purpose: site icons (fetching them tells 
 | Attacker | Outcome |
 |---|---|
 | Copies the disk of a locked or powered-off computer | Must guess the password against Argon2id. Sees device count and log size |
-| Gets into the Drive/Dropbox account | Sees sizes and times. Cannot read, forge or guess. Can delete or withhold. Can send a join request that must still pass the number check |
+| Gets into the Drive/Dropbox account | Sees sizes and times. Cannot read, forge or guess. Can delete, withhold or add junk, which takes a bounded amount of memory and disk. Can send a join request, which shows a notification and must still pass the number check |
 | Drive account **and** recovery file | Reads the vault. Stated when saving the file |
 | Same network | Sees that Voult is present. Cannot connect |
 | Removed computer | Keeps what it had. Gets nothing new |
 | Malicious web page | Gets a login only if the user picks one for that address |
+| Hijacked page process (a browser exploit) | Acts as any page of its site, which Chrome keeps in one process: gets the logins of that site's addresses and of related ones, since it can answer "Use here?" itself. Can also learn the account names and folder names the save card lists. Not other passwords |
 | Compromised extension | Can request logins while unlocked. Limited to the browser role: no export, device or password changes |
 | Malware running as the user while unlocked | Can read the vault. Not defended, as with other desktop password managers |
 | Mailbox serves old data to a new computer | Cannot be detected with no other computer available. A computer that was already a member does detect missing history |

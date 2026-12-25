@@ -311,3 +311,11 @@ fn equal_frame_sets_give_equal_states_whatever_order_they_arrived_in() {
         }
     }
 }
+
+/// Known answers from `tests/vectors.py`: two computers must name a copy alike.
+#[test]
+fn copy_ids_match_the_vectors() {
+    let id = |n| hex::encode(copy_id(item(), n).0);
+    assert_eq!(id(0), "da7be419f54a23a5fe5d2f1e9313c2a9");
+    assert_eq!(id(258), "1b0a5b271b4324894558631ab9126909");
+}

@@ -823,3 +823,37 @@ fn voults_own_files_keep_every_address_that_can_be_saved() {
     let sealed = seal_export(&mine, vault, &pubs).unwrap();
     assert_eq!(parse_export(&sealed, &file).unwrap().drafts[0].urls, kept);
 }
+
+/// `testdata/export-v1.voult` was built by `tests/vectors.py`, without this
+/// crate, for the secret in `testdata/recovery-v2.pdf`.
+#[test]
+fn opens_an_export_that_was_built_without_this_code() {
+    let file = include_bytes!("../../testdata/export-v1.voult");
+    assert_eq!(
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(file)),
+        "420e0b80071aed38f9a71ccaf2ec37b8de052f58c04351318ee73f6d1f4296b1"
+    );
+    let got = open_export(file, include_bytes!("../../testdata/recovery-v2.pdf")).unwrap();
+    let folder = FolderId([7; 16]);
+    assert_eq!(got.folders, [(folder, "Work".to_owned())]);
+    assert_eq!(got.items.len(), 1);
+    let item = &got.items[0];
+    assert_eq!(item.kind, ItemType::Login);
+    assert_eq!(
+        (item.title.as_str(), item.username.as_str()),
+        ("Example", "ada")
+    );
+    assert_eq!(item.password.expose(), "correct horse");
+    assert_eq!(item.urls, ["https://example.com"]);
+    let sso = SsoSignIn {
+        provider: SsoProvider::Github,
+        account: "ada".into(),
+    };
+    assert_eq!(item.sso, [sso]);
+    assert_eq!(item.notes.expose(), "a note, [with] {marks}");
+    assert_eq!((item.folder, item.favicon.as_str()), (Some(folder), ""));
+    assert_eq!(
+        (item.created_ms, item.modified_ms),
+        (1_700_000_000_000, 1_700_000_000_001)
+    );
+}

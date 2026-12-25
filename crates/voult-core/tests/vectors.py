@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Known-answer vectors for voult-core, computed without any of its code.
+"""Known-answer vectors for voult-core, -store and -sync, computed without any of
+their code.
 
 Run `python3 tests/vectors.py` (needs `cryptography` 44 or newer) and compare the
-output with the constants in src/crypto/tests.rs and src/frame/tests.rs. The
-formats are those of DESIGN.md sections 1 and 2. XChaCha20 and HPKE are written
+output with the constants in voult-core's src/{crypto,frame,fold,import}/tests.rs,
+voult-store's src/keys.rs and voult-sync's src/lib.rs and src/join/tests.rs. With
+`--write` it also writes testdata/export-v1.voult. The core formats are those of
+DESIGN.md sections 1 and 2. XChaCha20 and HPKE are written
 out here from their specifications, and checked against the published vectors
 before anything is printed.
 """
 
 import hashlib
 import hmac
+import json
+import pathlib
 import struct
+import sys
 import unicodedata
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -166,6 +172,68 @@ def frame(vault_id, kind, author, parents, depth, epoch, created_ms, body_of):
     return signed + signature
 
 
+def join_vectors(pubs):
+    session, r_n = bytes([0x11]) * 16, bytes([9]) * 32
+    name = "Läptop".encode()
+    commitment = sha256(b"voult/1/join-commit", session, *pubs, struct.pack("<I", len(name)), name, r_n)
+    show("join commitment", commitment)
+    # postcard: variant 0, the version byte, then both arrays as they are.
+    hello = bytes([0, 1]) + session + commitment
+    show("join hello", hello)
+
+    def number(reveal):
+        digest = sha256(b"voult/1/join-number", hello, b"reply", reveal)
+        return f"{int.from_bytes(digest[:8], 'big') % 1_000_000:06d}"
+
+    show("join number(hello, 'reply', 'reveal')", number(b"reveal"))
+    n = next(n for n in range(10_000) if number(f"reveal {n}".encode())[0] == "0")
+    show(f"join number(hello, 'reply', 'reveal {n}')", number(f"reveal {n}".encode()))
+
+
+def export_file():
+    """A .voult export of one item in one folder, for the fixed recovery secret."""
+    recovery_kem = x25519_public(hkdf32(RECOVERY_SECRET, "voult/1/recovery-kem"))
+    folder = (bytes([7]) * 16).hex()
+    item = {
+        "kind": "login",
+        "title": "Example",
+        "username": "ada",
+        "password": "correct horse",
+        "urls": ["https://example.com"],
+        "sso": [{"provider": "github", "account": "ada"}],
+        "notes": "a note, [with] {marks}",
+        "folder": folder,
+        "favicon": "",
+        "created_ms": 1_700_000_000_000,
+        "modified_ms": 1_700_000_000_001,
+    }
+    plain = json.dumps({"items": [item], "folders": [[folder, "Work"]]}).encode()
+    header = b"VOULTEXP\x01" + bytes([6]) * 32
+    key = bytes([12]) * 32
+    sealed = hpke_seal(recovery_kem, bytes([9]) * 32, b"voult/1/export-key", header, key)
+    out = header + struct.pack("<H", len(sealed)) + sealed
+    return out + xchacha_seal(key, NONCE, out, plain)
+
+
+def store_vectors(device, device_id):
+    """The rows of voult-store's `local` table for a fixed local root."""
+    root, vault_id = bytes([13]) * 32, bytes([6]) * 32
+    params = (64 * 1024, 3, 1)
+    raw = Argon2id(salt=SALT, length=32, iterations=params[1], lanes=params[2], memory_cost=params[0]).derive(
+        unicodedata.normalize("NFKD", PASSWORD).encode()
+    )
+    aad = b"voult/1/password-slot" + SALT + struct.pack("<III", *params)
+    sealed = xchacha_seal(derive(raw, "password-slot"), NONCE, aad, root)
+    # postcard: the salt, three varints, then the length-prefixed sealed root.
+    show("password slot", SALT + b"".join(map(varint, params)) + varint(len(sealed)) + sealed)
+
+    recovery_kem = x25519_public(hkdf32(RECOVERY_SECRET, "voult/1/recovery-kem"))
+    show("recovery slot", hpke_seal(recovery_kem, bytes([9]) * 32, b"voult/1/recovery-slot", device_id, root))
+    show("device pubs", b"".join(device))
+    show("device keys", xchacha_seal(derive(root, "device-keys"), NONCE, vault_id, SIGN + KEM + NET))
+    show("secret/token", xchacha_seal(derive(root, "local-secret"), NONCE, b"token", b"s3cret"))
+
+
 def main():
     check_published_vectors()
 
@@ -193,7 +261,6 @@ def main():
     epoch_id = sha256(b"voult/1/epoch", EPOCH_KEY)
     show("epoch id", epoch_id)
     show("data key", derive(EPOCH_KEY, "data"))
-    show("vault tag", sha256(b"voult/1/vault-tag", bytes([6]) * 32)[:8])
     show("device tag", sha256(b"voult/1/device-tag", device_id)[:8])
 
     # vault, old, new, author, then SHA-256 of the two parent hashes.
@@ -224,6 +291,17 @@ def main():
     member = frame(bytes(32), 0, device_id, [], 0, None, 0, lambda _: b"abc")
     show("genesis frame", member)
     show("genesis frame hash", sha256(member))
+
+    join_vectors(device)
+    show("sync vault tag", sha256(b"voult/1/tag", bytes([6]) * 32)[:8])
+    show("sync device tag", sha256(b"voult/1/tag", bytes([6]) * 32, device_id)[:8])
+    for n in (0, 258):
+        show(f"copy id({n})", sha256(b"voult/1/copy", bytes([9]) * 16, struct.pack("<Q", n))[:16])
+    export = export_file()
+    show("export sha256", sha256(export))
+    if "--write" in sys.argv[1:]:
+        (pathlib.Path(__file__).parent.parent / "testdata" / "export-v1.voult").write_bytes(export)
+    store_vectors(device, device_id)
 
 
 if __name__ == "__main__":

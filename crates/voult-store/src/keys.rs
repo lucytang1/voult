@@ -353,3 +353,80 @@ fn reseal_secrets(db: &Connection, old: &Key, new: &Key) -> Result<(), StoreErro
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use voult_core::crypto::RecoverySecret;
+
+    use super::*;
+
+    /// Rows built by voult-core's `tests/vectors.py`, without any of our code,
+    /// for the root `[13; 32]`: a change here would lock people out.
+    const ROWS: [(&str, &str); 5] = [
+        (
+            "password_slot",
+            "000102030405060708090a0b0c0d0e0f808004030148050505050505050505050505050505050505050505050505b1c9b173dc9bcefa56686e844172973e05d9811220d0150aa954d99a5f0649d3a789a0437ba135a8260d942cdfce98c3",
+        ),
+        (
+            "recovery_slot",
+            "57db4b359f23ae5e146e4e2512056704722506348c150c14753d0c933d04d4213af3170e086c510be4d5afa7b1dcfc455b73cb53a2fae799451c10d6b5e4caa5702bfd2408d12f2380e1d42798016ed4",
+        ),
+        (
+            "device_pubs",
+            "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5cce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+        ),
+        (
+            "device_keys",
+            "050505050505050505050505050505050505050505050505fef9ca477679f73114b81d1247252ef1db5dec90ff018d58f44dcef036a50e9b8d630548dcb29cde4da16350857fafa554873699ebaf4c7e0f7392dfec32103492a9516bba7ec96da07f3fc81a733cd46e68ff2afc19c4474605eedb00eb0cdeb00363ac27b50489b0ec24345d8e1a84",
+        ),
+        (
+            "secret/token",
+            "0505050505050505050505050505050505050505050505051200c5dc74fe436fd9f0f264b3efdecd6128cd33cfa1",
+        ),
+    ];
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn store() -> Store {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::db::SCHEMA).unwrap();
+        local::put(&db, VAULT_ID, &[6; 32]).unwrap();
+        for (name, value) in ROWS {
+            local::put(&db, name, &unhex(value)).unwrap();
+        }
+        Store {
+            db,
+            path: Default::default(),
+            notes: Default::default(),
+            staged: None,
+        }
+    }
+
+    fn check(store: &Store, keys: &LocalKeys) {
+        assert_eq!(keys.root.expose(), &[13; 32]);
+        assert_eq!(keys.device.expose(), [&[1; 32], &[2; 32], &[3; 32]]);
+        // Sealed under the "local-secret" key; opening the device keys above
+        // already needed the "device-keys" one.
+        let secret = store.secret(keys, "token").unwrap().unwrap();
+        assert_eq!(secret.as_slice(), b"s3cret");
+    }
+
+    #[test]
+    fn a_password_slot_built_elsewhere_opens() {
+        let store = store();
+        let password = "Pässwörd \u{fb01} \u{2460} \u{ff21}";
+        check(&store, &store.unlock(password).unwrap());
+    }
+
+    #[test]
+    fn a_recovery_slot_built_elsewhere_opens() {
+        let store = store();
+        let secret = RecoverySecret::from_bytes(std::array::from_fn(|i| i as u8));
+        check(&store, &store.unlock_with_recovery(&secret.keys()).unwrap());
+    }
+}

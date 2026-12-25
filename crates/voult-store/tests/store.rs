@@ -16,7 +16,10 @@ use voult_core::ops::{Op, Value};
 use voult_core::testkit::{identity, recovery_secret};
 use voult_core::vault::Vault;
 use voult_core::{FrameHash, VaultId};
-use voult_store::{ApprovedBrowser, LocalKeys, MAX_PENDING_PER_PEER, NewVault, Store, StoreError};
+use voult_store::{
+    ApprovedBrowser, LocalKeys, MAX_PENDING_BYTES_PER_PEER, MAX_PENDING_PER_PEER, NewVault, Store,
+    StoreError,
+};
 
 const PASSWORD: &str = "correct horse";
 
@@ -373,6 +376,35 @@ fn pending_is_limited_per_peer() {
     // The other peer keeps its frames; this one lost its two oldest.
     assert_eq!(waiting[..3], hashes(&new[..3]));
     assert_eq!(waiting[3..], hashes(&new[8..]));
+}
+
+#[test]
+fn pending_is_limited_in_size_too() {
+    let f = Fixture::new();
+    let mut store = f.create().unwrap();
+    let signer = identity(0);
+    let body = vec![0; 1_000_000];
+    let large: Vec<Frame> = (0..MAX_PENDING_BYTES_PER_PEER as u64 / 1_000_000 + 3)
+        .map(|created_ms| {
+            let header = Header {
+                version: VERSION,
+                vault_id: VaultId([1; 32]),
+                kind: FrameKind::Member,
+                author: signer.id(),
+                parents: vec![FrameHash([2; 32])],
+                depth: 1,
+                epoch: None,
+                created_ms,
+            };
+            Frame::sign_member(header, &body, &signer).unwrap()
+        })
+        .collect();
+    store.put_pending("other", &unrelated(1)).unwrap();
+    store.put_pending("a", &large).unwrap();
+    let waiting = store.pending().unwrap();
+    let size: usize = waiting[1..].iter().map(|f| f.bytes().len()).sum();
+    assert!(size <= MAX_PENDING_BYTES_PER_PEER && size > MAX_PENDING_BYTES_PER_PEER - (2 << 20));
+    assert_eq!(waiting.last().unwrap().hash(), large.last().unwrap().hash());
 }
 
 #[test]

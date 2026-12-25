@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Real daemons in two guests with no internet: joining over the network, either
 daemon killed in the middle of it, live sync, switching sync off and on, a
-changed address, a pulled cable, removal, and somebody in the middle. Builds the release binaries itself
-(debug ones do not fit the guests).
+changed address, a pulled cable, removal (also of a computer that is away at the
+time, checking what it was sent), and somebody in the middle. Builds the release
+binaries itself (debug ones do not fit the guests).
 
     python3 scripts/test-lan/test_daemon_lan.py
 
 The daemons' logs are searched for every secret used here.
 """
 
+import base64
+import io
 import json
 import re
 import shlex
+import shutil
+import sqlite3
+import struct
 import subprocess
 import sys
+import tarfile
 import time
 import types
 from pathlib import Path
@@ -92,6 +99,23 @@ class Computer:
 
     def status(self):
         return self.reply("status")
+
+    def received(self):
+        """Every frame in this computer's database, also those still waiting for
+        a parent, as the header facts `voult-sync`'s example prints."""
+        out = self.vm.run("tar -C /tmp/data -cf - . | gzip | base64", timeout=120)[1]
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(out)), mode="r:gz") as tar:
+            tar.extractall(WORK / "copy", filter="data")
+        db = sqlite3.connect(WORK / "copy/vault.db")
+        frames = [row for (row,) in
+                  db.execute("SELECT bytes FROM frames UNION ALL SELECT bytes FROM pending")]
+        db.close()
+        shutil.rmtree(WORK / "copy")
+        pack = WORK / "received.pack"
+        pack.write_bytes(b"VLTP\x01" + b"".join(struct.pack("<I", len(f)) + f for f in frames))
+        out = subprocess.run([ROOT / "target/debug/examples/frames", pack],
+                             capture_output=True, text=True, check=True).stdout
+        return {f["hash"]: f for f in map(json.loads, out.splitlines())}
 
     def nearby(self):
         return self.status()["sync"]["nearby"]
@@ -237,7 +261,9 @@ def arrives(what, computer, title):
 
 def binaries():
     """Stripped, to fit the guests' transfer disk."""
-    subprocess.run(["cargo", "build", "--release", "-p", "voultd", "-p", "voult-cli", "-j6"],
+    subprocess.run(["cargo", "build", "--release", "-p", "voultd", "-p", "voult-cli", "-j3"],
+                   cwd=ROOT, capture_output=True, check=True)
+    subprocess.run(["cargo", "build", "-p", "voult-sync", "--example", "frames", "-j3"],
                    cwd=ROOT, capture_output=True, check=True)
     built = subprocess.run(
         ["cargo", "test", "--release", "--no-run", "-p", "voultd", "-j6", "--message-format=json"],
@@ -367,6 +393,27 @@ def run(lan, a, b):
     wait("the edit after the cable", lambda: "Rail" in b.titles(), 120)
     connected(a, b, "connected after the cable")
     print(f"  arrived {time.monotonic() - started:.1f} s after plugging in")
+
+    print("removed while away: it comes back and is sent nothing new")
+    had = b.received()
+    lan.b.link(False)
+    wait("apart", lambda: a.nearby() == 0 and b.nearby() == 0, 60)
+    victim = b.status()["this_device"]
+    a.cli("devices", "remove", victim)
+    a.add("Siskin", "pw-siskin-Gh")
+    lan.b.link(True)
+    time.sleep(45)  # B, which does not know, keeps dialling
+    assert a.nearby() == 0 and b.nearby() == 0
+    now = b.received()
+    new = [f for h, f in now.items() if h not in had]
+    assert not [f for f in new if f["data"]], f"sent after the removal: {new}"
+    assert "Siskin" not in b.titles(), b.titles()
+    print(f"  {len(had)} frames before, {len(now)} after; B says {b.status()['state']}")
+    b.kill()
+    b.wipe()
+    b.start()
+    join(a, b)
+    connected(a, b, "joined again", 30)
 
     print("removal closes the connection")
     a.cli("devices", "remove", b.status()["this_device"])

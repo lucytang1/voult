@@ -293,9 +293,10 @@ async function suggest(target: Target): Promise<Suggestions> {
 }
 
 /**
- * "Use here?" from a page. A page process that was taken over can send it with
- * no click at all, so it is honoured only for a login offered to this very
- * document, once, while the user has that tab in front.
+ * "Use here?" from a page. Honoured only for a login offered to this very
+ * document, once, while the user has that tab in front. A page process that was
+ * taken over can still ask for the offer and take it with no click (plan 12);
+ * it could as well be the saved site, which Chrome keeps in the same process.
  */
 async function mayLink(target: Target, item: ItemId): Promise<boolean> {
   const tab = await chrome.tabs.get(target.tab).catch(() => null);

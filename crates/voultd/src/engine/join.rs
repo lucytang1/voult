@@ -170,7 +170,9 @@ impl Engine {
         }
         for event in out.events {
             match event {
-                InviterEvent::Locked => self.effect(Effect::OpenWindow(Window::Unlock)),
+                // Whoever can write to the mailbox can ask, so no password
+                // window opens by itself.
+                InviterEvent::Locked => self.effect(Effect::JoinWaiting),
                 InviterEvent::Compare {
                     session,
                     device_name,
@@ -191,6 +193,8 @@ impl Engine {
                     self.inviting.carriers.remove(&session);
                     if self.inviting.prompt.take_if(|p| p.0 == session).is_some() {
                         self.emit(Event::JoinRequestGone);
+                    } else {
+                        self.effect(Effect::JoinGone);
                     }
                 }
             }

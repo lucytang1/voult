@@ -3,7 +3,9 @@
 including the browser's authorize step. For tests only.
 
 Prints its port on the first line. `POST /_ctl` sets behaviour and returns the
-state. It exits when its standard input closes, so it cannot outlive a test.
+state. A `hold` parks one matching request for good, so that a test can kill the
+daemon there: `before` the request has any effect, or `after` it, without a
+reply. It exits when its standard input closes, so it cannot outlive a test.
 """
 
 import base64
@@ -30,6 +32,13 @@ ACCESS = {}  # access token -> provider
 SESSIONS = {}  # upload session -> {meta, data, total}
 FAULTS = []  # {match, status, headers, body, times}
 LOG = []  # "METHOD path"
+# {match (a regex), when: "before" | "after", skip, uploads}
+HOLDS = []
+UPLOAD = "POST /upload/drive/v3/files"
+PARKED = []  # "METHOD path" of every request a hold caught
+SAVED = {}  # name -> a copy of FILES
+ISSUED = []  # refresh tokens, in the order they were given out
+ACCESS_OF = {}  # access token -> the refresh token it came from
 SETTINGS = {"page": 1000, "deny": False, "scope": SCOPE, "cut": 0}
 
 
@@ -46,18 +55,36 @@ def new_file(name, data):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    mute = False
+
     def log_message(self, *args):
         pass
 
+    def park(self, line):
+        """Never answers. The connection ends with the daemon that made it."""
+        with LOCK:
+            PARKED.append(line)
+        self.close_connection = True
+        try:
+            while self.connection.recv(65536):
+                pass
+        except OSError:
+            pass
+
     def reply(self, status, body=b"", headers=None):
+        if self.mute:
+            return
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         self.send_response(status)
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True  # a test killed the daemon
 
     def body(self):
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -79,6 +106,27 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         body = self.body()
+        line = f"{method} {path}"
+        self.mute, hold = False, None
+        with LOCK:
+            for candidate in HOLDS:
+                # `uploads`: only once that many went through since it was set.
+                armed = LOG.count(UPLOAD) - candidate["from"] >= candidate["uploads"]
+                if armed and re.search(candidate["match"], line):
+                    if candidate["skip"]:
+                        candidate["skip"] -= 1
+                    else:
+                        hold = candidate["when"]
+                        HOLDS.remove(candidate)
+                    break
+        if hold == "before":
+            return self.park(line)
+        self.mute = hold == "after"
+        self.answer(method, url, path, query, body)
+        if self.mute:
+            self.park(line)
+
+    def answer(self, method, url, path, query, body):
         with LOCK:
             if path == "/_ctl":
                 return self.control(json.loads(body or b"{}"))
@@ -109,6 +157,24 @@ class Handler(BaseHTTPRequestHandler):
         if command.get("revoke"):
             REFRESH.clear()
             ACCESS.clear()
+        if "revoke_one" in command:
+            # One computer's sign-in expires; the others keep theirs.
+            refresh = ISSUED[command["revoke_one"]]
+            del REFRESH[refresh]
+            for access in [a for a, r in ACCESS_OF.items() if r == refresh]:
+                ACCESS.pop(access, None)
+        if "hold" in command:
+            HOLDS.append({"when": "before", "skip": 0, "uploads": 0, **command["hold"],
+                          "from": LOG.count(UPLOAD)})
+        if command.get("release"):
+            HOLDS.clear()
+        if command.get("wipe"):
+            FILES.clear()
+        if "save" in command:
+            SAVED[command["save"]] = dict(FILES)
+        if "load" in command:
+            FILES.clear()
+            FILES.update(SAVED[command["load"]])
         if command.get("expire_access"):
             ACCESS.clear()
         for name in command.get("add", []):
@@ -118,6 +184,8 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "files": sorted(f["name"] for f in FILES.values()),
                 "log": LOG,
+                "parked": PARKED,
+                "issued": len(ISSUED),
             },
         )
 
@@ -163,6 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, grant)
             refresh = "refresh-" + secrets.token_hex(12)
             REFRESH[refresh] = provider
+            ISSUED.append(refresh)
             reply["refresh_token"] = refresh
             if provider == "drive":
                 reply["scope"] = SETTINGS["scope"]
@@ -172,6 +241,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, grant)
         access = "access-" + secrets.token_hex(12)
         ACCESS[access] = provider
+        ACCESS_OF[access] = reply.get("refresh_token") or form.get("refresh_token")
         self.reply(200, reply | {"access_token": access})
 
     # -- Drive

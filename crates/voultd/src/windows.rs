@@ -35,6 +35,9 @@ enum Request {
     Open(Window),
     /// An open app shows the pending question.
     AskInApp,
+    /// A computer asks to join and the vault is locked.
+    JoinWaiting,
+    JoinGone,
     Seen,
     Gone,
 }
@@ -54,6 +57,16 @@ impl Windows {
     /// A question that an open app shows by itself.
     pub fn ask_in_app(&self) {
         let _ = self.requests.send(Request::AskInApp);
+    }
+
+    /// Says that a computer wants to join. A click opens the unlock window.
+    pub fn join_waiting(&self) {
+        let _ = self.requests.send(Request::JoinWaiting);
+    }
+
+    /// It has given up.
+    pub fn join_gone(&self) {
+        let _ = self.requests.send(Request::JoinGone);
     }
 
     /// Its window has focus.
@@ -133,6 +146,8 @@ struct Manager {
     next: u64,
     bus: Option<Connection>,
     in_app: Option<InApp>,
+    /// The notification about a computer that asks to join.
+    joining: Option<u32>,
 }
 
 async fn manage(
@@ -162,6 +177,7 @@ async fn manage(
         next: 0,
         bus,
         in_app: None,
+        joining: None,
     };
     let mut tokens: HashMap<u32, String> = HashMap::new();
     loop {
@@ -208,6 +224,19 @@ impl Manager {
                     let _ = reports.send(Report::Unseen(serial));
                 });
             }
+            Request::JoinWaiting => {
+                if let Some(old) = self.joining.take() {
+                    self.withdraw(old).await;
+                }
+                let body = "A computer wants to join your vault. If that is you, click to unlock \
+                            Voult. If not, ignore this.";
+                self.joining = self.send_notification(body).await;
+            }
+            Request::JoinGone => {
+                if let Some(notification) = self.joining.take() {
+                    self.withdraw(notification).await;
+                }
+            }
             Request::Seen => {
                 if let Some(asked) = &mut self.in_app {
                     asked.seen = true;
@@ -225,6 +254,12 @@ impl Manager {
     }
 
     async fn open(&mut self, window: Window) {
+        // Whatever opens here is about the join too, once unlocked.
+        if window != Window::Main
+            && let Some(notification) = self.joining.take()
+        {
+            self.withdraw(notification).await;
+        }
         // One unlock or prompt window at a time; further requests wait for it.
         // The main window is left to the app to keep single.
         let existing = (window != Window::Main)
@@ -319,7 +354,7 @@ impl Manager {
             Report::Unseen(serial) => {
                 let due = |a: &InApp| a.serial == serial && !a.seen && a.notification.is_none();
                 if self.in_app.as_ref().is_some_and(due) {
-                    let sent = self.send_notification(Window::Prompt).await;
+                    let sent = self.send_notification(body(Window::Prompt)).await;
                     if let Some(asked) = &mut self.in_app {
                         asked.notification = sent;
                     }
@@ -332,19 +367,14 @@ impl Manager {
         let Some(window) = self.running.get(&id).map(|r| r.window) else {
             return;
         };
-        let sent = self.send_notification(window).await;
+        let sent = self.send_notification(body(window)).await;
         if let Some(running) = self.running.get_mut(&id) {
             running.notification = sent;
         }
     }
 
-    async fn send_notification(&self, window: Window) -> Option<u32> {
+    async fn send_notification(&self, body: &str) -> Option<u32> {
         let bus = self.bus.as_ref()?;
-        let body = match window {
-            Window::Unlock => "Click to unlock Voult.",
-            Window::Prompt => "Voult has a question for you.",
-            Window::Main => "Click to open Voult.",
-        };
         let hints: HashMap<&str, Variant<'_>> =
             HashMap::from([("desktop-entry", Variant::from("dev.voult.app"))]);
         bus.call_method(
@@ -397,7 +427,9 @@ impl Manager {
         match member.as_str() {
             "ActivationToken" => {
                 if let Ok((notification, token)) = body.deserialize::<(u32, String)>()
-                    && (self.of(notification).is_some() || self.asked_by(notification))
+                    && (self.of(notification).is_some()
+                        || self.asked_by(notification)
+                        || self.joining == Some(notification))
                 {
                     tokens.insert(notification, token);
                 }
@@ -412,6 +444,15 @@ impl Manager {
                     self.withdraw(notification).await;
                     let token = tokens.remove(&notification).map(OsString::from);
                     self.spawn(Window::Prompt, token);
+                    return;
+                }
+                if self.joining.take_if(|n| *n == notification).is_some() {
+                    self.withdraw(notification).await;
+                    let token = tokens.remove(&notification).map(OsString::from);
+                    // If one is open already, the user has it.
+                    if !self.running.values().any(|r| r.window == Window::Unlock) {
+                        self.spawn(Window::Unlock, token);
+                    }
                     return;
                 }
                 let Some(id) = self.of(notification) else {
@@ -433,6 +474,7 @@ impl Manager {
                 let Ok((notification, _)) = body.deserialize::<(u32, u32)>() else {
                     return;
                 };
+                self.joining.take_if(|n| *n == notification);
                 if self.asked_by(notification)
                     && let Some(asked) = &mut self.in_app
                 {
@@ -459,6 +501,14 @@ impl Manager {
             .iter()
             .find(|(_, r)| r.notification == Some(notification))
             .map(|(&id, _)| id)
+    }
+}
+
+fn body(window: Window) -> &'static str {
+    match window {
+        Window::Unlock => "Click to unlock Voult.",
+        Window::Prompt => "Voult has a question for you.",
+        Window::Main => "Click to open Voult.",
     }
 }
 
@@ -540,6 +590,7 @@ mod tests {
             next: 0,
             bus: None,
             in_app: None,
+            joining: None,
         };
         tokio::spawn(async move {
             loop {

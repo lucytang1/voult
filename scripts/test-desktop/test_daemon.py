@@ -681,6 +681,27 @@ def check_notify(d, daemon, logind):
                ".reset('focus-new-windows'); true")
 
 
+def check_join(d, daemon, logind):
+    """A computer that asks to join a locked vault: a notification, and an unlock
+    window only on a click. Gone again when that computer gives up."""
+    log = os.path.join(d.root, "stub.log")
+    open(log, "w").close()
+    ask = lambda: daemon.client.ask("start_join", device_name="Desk", mailbox=True)
+    ask()
+    d.wait(lambda: "Voult is waiting" in notifications(d), 10)
+    time.sleep(1)
+    assert not lines(log), "a window opened by itself"
+    daemon.client.ask("cancel_join")
+    d.wait(lambda: "Voult is waiting" not in notifications(d), 5)
+    ask()
+    click_notification(d)
+    d.wait(lambda: lines(log), 10)
+    assert lines(log)[0].startswith("--unlock ") and lines(log)[0].endswith("token"), lines(log)
+    d.wait_window("Voult stub", focused=True)
+    d.wait(lambda: "Voult is waiting" not in notifications(d), 5)
+    os.kill(int(lines(log)[0].split()[1]), signal.SIGTERM)
+
+
 def check_late(d, daemon, logind):
     """A slow start: announced after a second, withdrawn once focused."""
     log = os.path.join(d.root, "stub.log")
@@ -762,7 +783,7 @@ CHECKS = {
     "socket": check_socket, "events": check_events, "sleep": check_sleep,
     "session": check_session, "screen": check_screen, "prompt": check_prompt,
     "window": check_window,
-    "notify": check_notify, "inapp": check_inapp, "late": check_late, "clipboard": check_clipboard,
+    "notify": check_notify, "join": check_join, "inapp": check_inapp, "late": check_late, "clipboard": check_clipboard,
     "quit": check_quit, "idle": check_idle, "fallback": check_fallback,
 }
 
@@ -785,6 +806,9 @@ def main():
     if args.fake and "inapp" in names:
         print("skip inapp: the stand-in engine raises no real prompts")
         names.remove("inapp")
+    if not args.fake and "join" in names:
+        print("skip join: it needs a second computer; run it with --fake")
+        names.remove("join")
     failed = []
     logind = None
 

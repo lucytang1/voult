@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds voult_<version>_<arch>.deb from release binaries that are already built:
 #   cargo build --release -p voultd -p voult-app -p voult-tray -p voult-browser-host
-#   packaging/linux/build-deb.sh [--bin-dir DIR] [--out DIR]
-# Needs dpkg-dev (dpkg-deb, dpkg-shlibdeps) and, if present, uses strip.
-# VOULT_VERSION and VOULT_MAINTAINER override the defaults.
+#   packaging/linux/build-deb.sh [--bin-dir DIR] [--out DIR] [--release]
+# Needs dpkg-dev (dpkg-deb, dpkg-shlibdeps), python3, cargo with the crates of
+# Cargo.lock fetched (for their licences) and, if present, uses strip.
+# VOULT_VERSION and VOULT_MAINTAINER override the defaults. --release insists on
+# a real VOULT_MAINTAINER.
 # The package needs a libc at least as new as the one the binaries were built on.
 set -euo pipefail
 umask 022
@@ -12,14 +14,24 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 bin_dir="$root/target/release"
 out="$root/target/deb"
+release=
 while [ $# -gt 0 ]; do
     case "$1" in
-    --bin-dir) bin_dir="$2" ;;
-    --out) out="$2" ;;
-    *) echo "usage: build-deb.sh [--bin-dir DIR] [--out DIR]" >&2; exit 2 ;;
+    --bin-dir) bin_dir="$2"; shift ;;
+    --out) out="$2"; shift ;;
+    --release) release=1 ;;
+    *) echo "usage: build-deb.sh [--bin-dir DIR] [--out DIR] [--release]" >&2; exit 2 ;;
     esac
-    shift 2
+    shift
 done
+if [ -n "$release" ]; then
+    case "${VOULT_MAINTAINER:-}" in
+    *.invalid* | "") reach= ;;
+    *" <"*@*">") reach=1 ;;
+    *) reach= ;;
+    esac
+    [ -n "$reach" ] || { echo "a release needs VOULT_MAINTAINER='Name <address>'" >&2; exit 1; }
+fi
 
 binaries=(voultd voult-app voult-tray voult-browser-host)
 for name in "${binaries[@]}"; do
@@ -70,6 +82,7 @@ install -Dm644 "$here/lintian-overrides" "$pkg/usr/share/lintian/overrides/voult
 
 doc="$pkg/usr/share/doc/voult"
 install -Dm644 "$here/copyright" "$doc/copyright"
+python3 -I "$here/licenses.py" "$root" | gzip -9n >"$doc/THIRD-PARTY-LICENSES.gz"
 printf 'voult (%s) unstable; urgency=medium\n\n  * Release %s.\n\n -- %s  %s\n' \
     "$version" "$version" "$maintainer" "$(LC_ALL=C date -u -R -d "@$SOURCE_DATE_EPOCH")" |
     gzip -9n >"$doc/changelog.gz"

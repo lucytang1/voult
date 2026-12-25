@@ -7,8 +7,8 @@ set -e
 # upgrade is handled by the new postinst, after the new files are in place.
 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
     stop_helpers
-    for pid in $(pids_of voultd); do
-        stop_daemon "$pid" || true
-    done
+    # One that does not leave runs on until that account logs out.
+    # shellcheck disable=SC2046 # a list of numbers
+    stop_daemons $(pids_of voultd)
 fi
 exit 0

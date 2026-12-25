@@ -195,8 +195,11 @@ fn three_computers_through_a_folder() {
         field: "password".into(),
         version: 0,
     });
-    settle("settled", &[&a, &b], || {
+    // `c` too: a change that arrives together with a removal is not adopted.
+    settle("settled", &[&a, &b, &c], || {
         b.view(id).password_rivals.is_empty()
+            && c.view(id).password_rivals.is_empty()
+            && c.reveal(id, "password", 0) == a.reveal(id, "password", 0)
     });
 
     // Removal: the removed computer stops and forgets its sign-in.
@@ -327,19 +330,17 @@ fn a_request_while_locked_waits_for_the_unlock() {
     a.lock();
     a.effects();
     let b = start_join(shared.path());
-    let mut opened = Vec::new();
+    let mut said = Vec::new();
     let until = Instant::now() + Duration::from_secs(40);
-    while opened.is_empty() {
-        assert!(Instant::now() < until, "the unlock window did not open");
+    while said.is_empty() {
+        assert!(Instant::now() < until, "nothing was said");
         a.done(R::SyncNow);
         std::thread::sleep(Duration::from_millis(400));
-        opened.extend(
-            a.effects()
-                .into_iter()
-                .filter(|e| matches!(e, Effect::OpenWindow(_))),
-        );
+        said.extend(a.effects());
     }
-    assert!(matches!(opened[..], [Effect::OpenWindow(Window::Unlock)]));
+    // A notification, not a password window: anybody who can write to the
+    // mailbox can ask.
+    assert!(matches!(said[..], [Effect::JoinWaiting]), "{said:?}");
     assert_eq!(a.status().join, None);
     a.unlock(PASSWORD).unwrap();
     b.join_request(&a);

@@ -16,7 +16,7 @@ SQLite: WAL, `synchronous=FULL`, `foreign_keys=ON`, `secure_delete=ON`. A reply 
 | Table | Columns |
 |---|---|
 | `frames` | `seq INTEGER PRIMARY KEY`, `hash BLOB UNIQUE`, `bytes BLOB` |
-| `pending` | `hash BLOB PRIMARY KEY`, `peer TEXT`, `bytes BLOB`. At most 10,000 per peer, oldest dropped first |
+| `pending` | `hash BLOB PRIMARY KEY`, `peer TEXT`, `bytes BLOB`. At most 10,000 and 32 MiB per peer, oldest dropped first; the whole mailbox counts as one peer |
 | `local` | `key TEXT PRIMARY KEY`, `value BLOB`: the slots and settings below |
 | `browsers` | `id TEXT PRIMARY KEY`, `secret_hash BLOB`, `name TEXT`, `approved_ms INTEGER` |
 

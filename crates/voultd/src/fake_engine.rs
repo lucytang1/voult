@@ -67,6 +67,13 @@ async fn engine(
                             seconds: clear_after,
                         });
                     }
+                    // Stands for another computer that asks and gives up.
+                    Request::StartJoin { .. } => {
+                        let _ = effects.send(Effect::JoinWaiting);
+                    }
+                    Request::CancelJoin => {
+                        let _ = effects.send(Effect::JoinGone);
+                    }
                     Request::Quit => {
                         let _ = effects.send(Effect::Quit);
                     }

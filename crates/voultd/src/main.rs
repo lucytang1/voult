@@ -150,6 +150,8 @@ async fn serve(
                 windows.open(window);
             }
         }
+        Effect::JoinWaiting => windows.join_waiting(),
+        Effect::JoinGone => windows.join_gone(),
         Effect::PromptSeen => windows.prompt_seen(),
         Effect::PromptGone => windows.prompt_gone(),
         Effect::IdleLimit(minutes) => {

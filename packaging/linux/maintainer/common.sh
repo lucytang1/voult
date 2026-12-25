@@ -17,16 +17,22 @@ stop_helpers() {
 
 # Never SIGKILL. SIGTERM makes voultd finish the request it is in, lock and
 # exit, so a vault write is never cut off; one that does not leave stays.
-stop_daemon() {
-    kill -TERM "$1" 2>/dev/null || return 0
+# Takes all of them at once and waits one minute in all: any account can put up
+# processes that look like the daemon and ignore SIGTERM, which must not make
+# the package manager wait a minute for each.
+stop_daemons() {
+    for pid in "$@"; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
     tries=0
-    while readlink "/proc/$1/exe" >/dev/null 2>&1; do
-        tries=$((tries + 1))
-        if [ "$tries" -gt 600 ]; then
-            echo "voult: the daemon (process $1) is still busy and was left running." >&2
-            echo "voult: choose Quit in the tray, then open Voult again." >&2
-            return 1
-        fi
-        sleep 0.1
+    for pid in "$@"; do
+        while readlink "/proc/$pid/exe" >/dev/null 2>&1; do
+            tries=$((tries + 1))
+            if [ "$tries" -gt 600 ]; then
+                echo "voult: the daemon (process $pid) is still busy and was left running." >&2
+                break
+            fi
+            sleep 0.1
+        done
     done
 }

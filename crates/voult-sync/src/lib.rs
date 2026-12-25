@@ -76,3 +76,19 @@ fn tag(parts: &[&[u8]]) -> String {
     let digest: [u8; 32] = hasher.finalize().into();
     hex::encode(&digest[..8])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Known answers from voult-core's `tests/vectors.py`. These name files in
+    /// the mailbox, so a change would orphan what is already there.
+    #[test]
+    fn tags_match_the_vectors() {
+        let vault = VaultId([6; 32]);
+        let device = voult_core::crypto::DeviceKeys::from_bytes([1; 32], [2; 32], [3; 32]);
+        let id = voult_core::crypto::Principal::id(&device);
+        assert_eq!(vault_tag(&vault), "e2eac91505d1019d");
+        assert_eq!(device_tag(&vault, &id), "f095163b5bb1f593");
+    }
+}

@@ -872,3 +872,32 @@ fn a_notification_is_withdrawn_when_its_session_ends() {
     let out = e.inviter.dropped(SESSION, 2);
     assert_eq!(out.events, [InviterEvent::Gone { session: SESSION }]);
 }
+
+// Known answers from voult-core's `tests/vectors.py`, computed without this code.
+
+#[test]
+fn the_commitment_and_the_hello_bytes_match_the_vectors() {
+    let pubs = DeviceKeys::from_bytes([1; 32], [2; 32], [3; 32]).pubs();
+    let commitment = commitment(&SESSION, &pubs, "Läptop", &R_N);
+    assert_eq!(
+        hex::encode(commitment),
+        "5cc1116bcaffe6bebee2badcbb1e0f2f82be1ec52ef4af4f8fbbef6424f46378"
+    );
+    let hello = Message::Hello {
+        version: VERSION,
+        session: SESSION,
+        commitment,
+    };
+    assert_eq!(
+        hex::encode(hello.encode()),
+        "0001111111111111111111111111111111115cc1116bcaffe6bebee2badcbb1e0f2f82be1ec52ef4af4f8fbbef6424f46378"
+    );
+}
+
+#[test]
+fn the_number_matches_the_vectors_and_keeps_its_leading_zero() {
+    let hello = hex::decode("0001111111111111111111111111111111115cc1116bcaffe6bebee2badcbb1e0f2f82be1ec52ef4af4f8fbbef6424f46378")
+    .unwrap();
+    assert_eq!(number(&hello, b"reply", b"reveal"), "450746");
+    assert_eq!(number(&hello, b"reply", b"reveal 0"), "048536");
+}

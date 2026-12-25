@@ -7,7 +7,7 @@ use voult_core::frame::Frame;
 use voult_core::graph::Counting;
 use voult_core::{FrameHash, VaultId};
 
-use crate::{MAX_PENDING_PER_PEER, Store, StoreError};
+use crate::{MAX_PENDING_BYTES_PER_PEER, MAX_PENDING_PER_PEER, Store, StoreError};
 
 /// Adds frames inside the caller's transaction. Ones already stored are ignored;
 /// all of them leave `pending`.
@@ -126,7 +126,7 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps the newest `MAX_PENDING_PER_PEER` from each peer. A frame already
+    /// Keeps the newest from each peer, up to the two limits. A frame already
     /// stored or already waiting is left as it is.
     pub fn put_pending(&mut self, peer: &str, frames: &[Frame]) -> Result<(), StoreError> {
         let tx = self
@@ -144,8 +144,15 @@ impl Store {
         // Rows are numbered in the order they arrive, so the lowest are oldest.
         tx.execute(
             "DELETE FROM pending WHERE rowid IN
-             (SELECT rowid FROM pending WHERE peer = ?1 ORDER BY rowid DESC LIMIT -1 OFFSET ?2)",
-            (peer, MAX_PENDING_PER_PEER as i64),
+             (SELECT rowid FROM
+              (SELECT rowid, count(*) OVER newer AS n, sum(length(bytes)) OVER newer AS size
+               FROM pending WHERE peer = ?1 WINDOW newer AS (ORDER BY rowid DESC))
+              WHERE n > ?2 OR size > ?3)",
+            (
+                peer,
+                MAX_PENDING_PER_PEER as i64,
+                MAX_PENDING_BYTES_PER_PEER as i64,
+            ),
         )?;
         tx.commit()?;
         Ok(())

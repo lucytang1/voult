@@ -75,6 +75,10 @@ pub enum LockReason {
 pub enum Effect {
     /// Start a fresh window (DESIGN section 6).
     OpenWindow(Window),
+    /// Somebody asks to join while the vault is locked: say so.
+    JoinWaiting,
+    /// That one has gone.
+    JoinGone,
     /// The app shows the pending prompt, and its window has focus.
     PromptSeen,
     /// No question is pending any more.

@@ -17,7 +17,7 @@ Fixes what `plans/local-first-redesign.md` sections 5 to 8 leave to the implemen
 | Signature | Ed25519 over `context ‖ message`. Contexts: `"voult/1/frame"`, `"voult/1/cosign"`, later `"voult/1/join"` |
 | Cosign message | `vault_id ‖ old id ‖ new id ‖ id of the authoring computer ‖ SHA-256(parent hashes in order)`. Tied to one frame position, so a copy pasted into another frame does not verify |
 | Accepted Argon2id settings | 64 MiB to 2 GiB, 3 to 16 passes, 1 to 16 lanes. A `PasswordSet` outside that is never adopted |
-| Tags | `hex(SHA-256("voult/1/vault-tag" ‖ id)[..8])`, `hex(SHA-256("voult/1/device-tag" ‖ id)[..8])` |
+| Tag of a computer in logs | `hex(SHA-256("voult/1/device-tag" ‖ id)[..8])`. The mailbox's names are voult-sync's |
 
 HPKE with an all-zero shared secret must fail (small-order public key).
 

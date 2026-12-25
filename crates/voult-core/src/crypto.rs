@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::ids::{EpochId, PrincipalId, VaultId};
+use crate::ids::{EpochId, PrincipalId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CryptoError {
@@ -678,17 +678,9 @@ impl SealedEpochKey {
     }
 }
 
-/// Short public tag used in mailbox file names: `hex(SHA-256(label || id)[..8])`.
-pub fn vault_tag(vault: VaultId) -> String {
-    tag(b"voult/1/vault-tag", &vault.0)
-}
-
+/// Short public tag that stands for a computer in logs.
 pub fn device_tag(device: PrincipalId) -> String {
-    tag(b"voult/1/device-tag", &device.0)
-}
-
-fn tag(label: &[u8], id: &[u8; 32]) -> String {
-    hex::encode(&sha256(&[label, id])[..8])
+    hex::encode(&sha256(&[b"voult/1/device-tag", &device.0])[..8])
 }
 
 #[cfg(test)]

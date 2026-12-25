@@ -583,9 +583,9 @@ def membership(base):
         computer.stop()
 
 
-def audit(base):
+def audit(base, expected=("(sync)", "(join)")):
     logs = "\n".join(p.read_text(errors="replace") for p in base.rglob("voultd.log"))
-    assert "(sync)" in logs and "(join)" in logs
+    assert all(part in logs for part in expected), "not the daemons' logs"
     lower = logs.lower()
     found = sorted({s for s in SECRETS if s.lower() in lower})
     # Tokens, codes and the mailbox's file names.

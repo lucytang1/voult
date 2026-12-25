@@ -12,7 +12,7 @@ use voult_core::frame::Frame;
 use voult_core::{VaultId, pack};
 
 use super::plan::Found;
-use super::{Knowledge, LOG, Mailbox, MailboxError, RemoteFile, join, pack_name, random};
+use super::{Knowledge, LOG, Mailbox, MailboxError, RemoteFile, join, random};
 use crate::{Log, Own, Peers, device_tag, unpack};
 
 /// Packs fetched at once.
@@ -121,17 +121,23 @@ pub async fn round<M: Mailbox, L: Log>(
     }
 }
 
+/// The source of everything in the mailbox, for the limit on frames that wait.
+/// Not the device in a pack's name: whoever can write there makes up any number.
+const SOURCE: &str = "mailbox";
+
 /// Frames read and not yet handed over, with the files they came in.
 #[derive(Default)]
 struct Batch {
-    frames: Vec<(Frame, String)>,
+    frames: Vec<Frame>,
     files: Vec<(String, Vec<Found>)>,
     bytes: usize,
 }
 
 impl Batch {
     /// Parents first across all packs, or the engine would have to hold many
-    /// frames waiting and might drop some.
+    /// frames waiting and might drop some. All at once: the round is cut short
+    /// as soon as a frame says that this computer was removed, and "Take back
+    /// control" can only vouch for changes that were stored.
     async fn deliver<L: Log>(
         &mut self,
         log: &L,
@@ -139,18 +145,13 @@ impl Batch {
         failed: &mut Option<MailboxError>,
     ) -> usize {
         self.frames
-            .sort_by_cached_key(|(f, _)| (f.header().depth, f.hash()));
+            .sort_by_cached_key(|f| (f.header().depth, f.hash()));
+        let frames: Vec<Vec<u8>> = (self.frames.drain(..).map(Frame::into_bytes)).collect();
         let mut added = 0;
         let mut lost = false;
-        let mut frames = std::mem::take(&mut self.frames).into_iter().peekable();
-        while let Some((frame, from)) = frames.next() {
-            let mut run = vec![frame.into_bytes()];
-            while let Some((frame, _)) = frames.next_if(|(_, f)| *f == from) {
-                run.push(frame.into_bytes());
-            }
-            let received = log.receive(from, run).await;
-            added += received.added;
-            lost |= received.failed;
+        if !frames.is_empty() {
+            let received = log.receive(SOURCE.into(), frames).await;
+            (added, lost) = (received.added, received.failed);
         }
         // Only now, so that a crash before this reads them again. So does a
         // store that failed: a pack remembered then would never be read again.
@@ -205,12 +206,11 @@ async fn fetch<M: Mailbox, L: Log>(
                     );
                     Vec::new()
                 });
-                let from = pack_name(&file.name).map_or("", |(_, device)| device);
                 let mut found = Vec::new();
                 // What does not parse is no frame and will never be held.
                 for frame in frames.into_iter().filter_map(|b| Frame::parse(b).ok()) {
                     found.push(Found::from(&frame));
-                    batch.frames.push((frame, from.to_owned()));
+                    batch.frames.push(frame);
                 }
                 batch.files.push((file.id, found));
                 if batch.bytes >= BATCH {

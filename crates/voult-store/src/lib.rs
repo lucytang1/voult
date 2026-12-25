@@ -22,6 +22,8 @@ use voult_core::graph::{Counting, Graph};
 use voult_core::{FrameHash, VaultId};
 
 pub const MAX_PENDING_PER_PEER: usize = 10_000;
+/// And their size. All of them are loaded with every change that arrives.
+pub const MAX_PENDING_BYTES_PER_PEER: usize = 32 * 1024 * 1024;
 
 const LOG: VoultLogger = Logger::create(VoultContext::Store);
 

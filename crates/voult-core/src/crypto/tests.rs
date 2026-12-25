@@ -178,7 +178,6 @@ fn epoch_id_data_key_and_tags() {
         hex::encode(key.data_key().expose()),
         "589ae1009b5073e42dc9f2106f5cb1373e41e2fbd9a95052e8749c6a24864275"
     );
-    assert_eq!(vault_tag(VaultId([6; 32])), "a8d9e35ac23f972d");
     assert_eq!(device_tag(device().id()), "01681ca6193021eb");
 }
 

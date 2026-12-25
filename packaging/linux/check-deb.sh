@@ -27,6 +27,13 @@ for script in postinst prerm postrm; do
 done
 if command -v shellcheck >/dev/null; then shellcheck "$root"/DEBIAN/p*; else echo "not run: shellcheck (not installed)"; fi
 
+licences="$root/usr/share/doc/voult/THIRD-PARTY-LICENSES.gz"
+[ -f "$licences" ] || fail "no licence texts of the linked libraries"
+for name in gpui iroh rusqlite reqwest; do
+    # Not -q: zcat would be cut off, which pipefail counts as failing.
+    zcat "$licences" | grep "^$name " >/dev/null || fail "no licence entry for $name"
+done
+
 desktop-file-validate "$root/usr/share/applications/dev.voult.app.desktop"
 
 # The unit names /usr/bin/voultd, which is not installed here: verify a copy
