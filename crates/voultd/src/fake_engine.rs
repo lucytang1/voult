@@ -39,6 +39,7 @@ async fn engine(
                             joining: None,
                             browser: None,
                             notices: Vec::new(),
+                            locked_by: None,
                             take_back_undone: false,
                         });
                     }

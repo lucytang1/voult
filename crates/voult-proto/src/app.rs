@@ -41,6 +41,12 @@ pub enum Request {
     /// Only on a computer that was removed: deletes its old vault, so that it can
     /// make or join one again.
     StartOver,
+    /// Deletes the vault from this computer, locked or not, and nothing
+    /// anywhere else. For a forgotten password without a recovery file, or a
+    /// computer that is given away. `vault` guards against a stale window.
+    RemoveVaultHere {
+        vault: VaultId,
+    },
     /// The user has saved the file (or confirmed the restore).
     CommitSetup,
     CancelSetup,
@@ -213,6 +219,12 @@ pub enum Request {
     RemoveBrowser {
         browser: String,
     },
+    /// Addresses the user answered "Never for this site" for.
+    NeverSites,
+    /// Offers to save on `origin` again.
+    ForgetNeverSite {
+        origin: String,
+    },
 
     // -- import and export. The daemon reads and writes the file itself.
     /// A `.voult` export is answered with `NeedsRecoveryFile` until the
@@ -263,6 +275,8 @@ pub enum Reply {
     },
     Settings(Settings),
     Browsers(Vec<Browser>),
+    /// Origins, sorted.
+    NeverSites(Vec<String>),
     ImportPreview(ImportPreview),
     /// The chosen file is an encrypted export.
     NeedsRecoveryFile,
@@ -284,6 +298,9 @@ pub enum Input {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub state: VaultState,
+    /// Why it is locked. `None` when it is not, and after a start.
+    #[serde(default)]
+    pub locked_by: Option<LockedBy>,
     pub vault_id: Option<VaultId>,
     /// Only while unlocked: the name is encrypted data.
     pub vault_name: Option<String>,
@@ -312,6 +329,17 @@ pub enum VaultState {
     Unlocked,
     /// Another computer removed this one.
     Removed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockedBy {
+    User,
+    /// Nobody used the computer for the time in Settings.
+    Idle,
+    /// The screen was locked or the user switched away.
+    Screen,
+    Sleep,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

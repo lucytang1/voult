@@ -60,7 +60,10 @@ pub mod client {
 
     /// `$XDG_RUNTIME_DIR/voult/daemon.sock`
     pub fn socket_path() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("voult/daemon.sock"))
+        // A relative or empty one would lead to a socket in the working
+        // directory, which gets the master password.
+        let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        dir.is_absolute().then(|| dir.join("voult/daemon.sock"))
     }
 
     /// Connects and says hello. A different protocol number is `Malformed`.

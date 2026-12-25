@@ -153,6 +153,10 @@ impl Engine {
             R::SyncNow => self.net.send(NetCommand::SyncNow),
             R::MoveItems { items, folder } => self.move_items(&items, folder)?,
             R::StartOver => self.start_over()?,
+            R::RemoveVaultHere { .. } => return Err(invalid("Not available yet.")),
+            R::NeverSites | R::ForgetNeverSite { .. } => {
+                return Err(invalid("Not available yet."));
+            }
 
             R::PrepareRecoveryFile { old } => {
                 return self.prepare_recovery_file(conn, old.as_ref().map(|b| b.expose()));
@@ -279,6 +283,7 @@ impl Engine {
             joining: self.joining.as_ref().map(|j| j.progress.clone()),
             browser: self.prompt.as_ref().map(|p| p.shown()),
             notices,
+            locked_by: None,
             take_back_undone: self.disk.as_ref().is_some_and(|d| d.store.undone()),
         }
     }
