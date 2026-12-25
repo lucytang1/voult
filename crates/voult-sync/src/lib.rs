@@ -7,6 +7,10 @@ pub mod join;
 pub mod lan;
 pub mod mailbox;
 pub mod signin;
+mod unpack;
+
+#[doc(hidden)]
+pub use unpack::unpack;
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
@@ -34,6 +38,8 @@ pub struct Received {
     pub added: usize,
     /// Kept, but their parents are not here yet.
     pub waiting: usize,
+    /// Not all of them could be stored: the source must hand them over again.
+    pub failed: bool,
 }
 
 /// What the runtime may know of the vault, also while it is locked. Changes are

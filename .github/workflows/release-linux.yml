@@ -1,0 +1,61 @@
+name: Release (Linux)
+
+# Builds, checks and signs the .deb. A `v<version>` tag also makes a draft
+# release; running it by hand only keeps the files as an artifact.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # The oldest runner we support: the package needs a libc at least this new.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install -y dpkg-dev desktop-file-utils lintian shellcheck libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - run: cargo build --release --locked -p voultd -p voult-app -p voult-tray -p voult-browser-host
+      - run: packaging/linux/build-deb.sh
+      - run: packaging/linux/check-deb.sh target/deb/*.deb
+      - if: github.ref_type == 'tag'
+        name: The tag is the version
+        run: test "v$(dpkg-deb -f target/deb/*.deb Version)" = "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: target/deb/*.deb
+          if-no-files-found: error
+
+  # Apart from the build, so that no dependency's build script ever runs where
+  # the signing key is.
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: dist
+      - run: packaging/linux/sign.sh dist/*.deb
+        env:
+          VOULT_SIGNING_KEY: ${{ secrets.VOULT_SIGNING_KEY }}
+          VOULT_SIGNING_PASSPHRASE: ${{ secrets.VOULT_SIGNING_PASSPHRASE }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voult-linux-signed
+          path: dist/*
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

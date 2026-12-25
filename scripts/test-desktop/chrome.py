@@ -34,6 +34,7 @@ class Chrome:
         self.extra_args = list(extra_args)
         self.buffer = b""
         self.next_id = 0
+        self.events = []  # (method, params, session), as they arrive
 
     def install_native_host(self, name, host_path, extension_id):
         """User-level manifest inside the throwaway profile, never in HOME."""
@@ -77,7 +78,9 @@ class Chrome:
                 raw, self.buffer = self.buffer.split(b"\0", 1)
                 reply = json.loads(raw)
                 if reply.get("id") != self.next_id:
-                    continue  # an event
+                    if "method" in reply:
+                        self.events.append((reply["method"], reply["params"], reply.get("sessionId")))
+                    continue
                 if "error" in reply:
                     raise CdpError(f"{method}: {reply['error']}")
                 return reply["result"]

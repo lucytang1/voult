@@ -213,10 +213,7 @@ mod tests {
             r#"SELECT "cloud_binding"."vault_id", "cloud_binding"."provider_kind""#
         );
 
-        let metadata: Vec<_> = query
-            .metadata
-            .iter()
-            .collect();
+        let metadata: Vec<_> = query.metadata.iter().collect();
         assert_eq!(metadata.len(), 3);
         assert!(matches!(
             metadata[0].1,

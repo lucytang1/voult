@@ -14,12 +14,13 @@ struct LogBackend;
 
 impl log::Log for LogBackend {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        let level = if chatty(metadata.target()) {
-            demote(metadata.level())
-        } else {
-            map_level(metadata.level())
-        };
-        enabled(level)
+        // A dependency's debug output repeats what passes through it (every
+        // line of text the app draws, whole D-Bus messages), and the chatty
+        // ones log thousands of routine lines at `info`: never written.
+        let level = metadata.level();
+        level <= log::Level::Info
+            && !(level == log::Level::Info && chatty(metadata.target()))
+            && enabled(map_level(level))
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -75,14 +76,6 @@ fn chatty(target: &str) -> bool {
     .any(|name| target.starts_with(name))
 }
 
-/// Their `info` lines only count as debug output.
-fn demote(level: log::Level) -> Level {
-    match level {
-        log::Level::Info => Level::Debug,
-        other => map_level(other),
-    }
-}
-
 fn map_level(level: log::Level) -> Level {
     match level {
         log::Level::Error => Level::Error,
@@ -112,6 +105,34 @@ pub(crate) fn install(filter: LevelFilter) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dependencies log what passes through them: cosmic_text every line of text
+    /// it shapes (titles, user names, file names), zbus whole D-Bus messages.
+    #[test]
+    fn dependency_detail_is_never_written() {
+        assert_eq!(
+            *crate::FILTER.get_or_init(|| LevelFilter::DEBUG),
+            LevelFilter::DEBUG
+        );
+        let passes = |target, level| {
+            log::Log::enabled(
+                &LogBackend,
+                &log::Metadata::builder().target(target).level(level).build(),
+            )
+        };
+        for target in [
+            "cosmic_text::shape",
+            "zbus::connection",
+            "reqwest::connect",
+            "other",
+        ] {
+            assert!(!passes(target, log::Level::Debug), "{target}");
+            assert!(!passes(target, log::Level::Trace), "{target}");
+            assert!(passes(target, log::Level::Warn), "{target}");
+        }
+        assert!(!passes("cosmic_text::shape", log::Level::Info));
+        assert!(passes("sqlx::query", log::Level::Info));
+    }
 
     #[test]
     fn maps_log_facade_levels() {

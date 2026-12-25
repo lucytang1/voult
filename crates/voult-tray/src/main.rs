@@ -8,6 +8,7 @@ mod tray;
 
 use std::fs::{File, TryLockError};
 use std::os::unix::net::UnixStream;
+use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,25 @@ const RETRY: Duration = Duration::from_millis(200);
 /// Keeps "Synced 2 min ago" true.
 const TICK: Duration = Duration::from_secs(30);
 
-fn main() {
+const USAGE: &str =
+    "voult-tray [--help | --version]\n\nThe Voult tray icon. It takes no other arguments.";
+
+fn main() -> ExitCode {
+    // Before anything: a mistyped option must not put an icon on the screen.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
+        [] => run(),
+        [Some("--help" | "-h")] => println!("{USAGE}"),
+        [Some("--version" | "-V")] => println!("voult-tray {}", env!("CARGO_PKG_VERSION")),
+        _ => {
+            eprintln!("voult-tray: unknown arguments\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run() {
     logger::init();
     let Some(mut stream) = connect() else { return };
     // The daemon has made the directory by now. Held until exit.

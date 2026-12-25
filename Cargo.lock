@@ -8479,6 +8479,7 @@ dependencies = [
  "voult-core",
  "voult-proto",
  "voult-store",
+ "voult-sync",
  "wayland-client",
  "wayland-protocols",
  "x11rb",

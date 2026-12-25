@@ -1,0 +1,12 @@
+.TH VOULTD 1 "" "Voult" "User Commands"
+.SH NAME
+voultd \- the Voult daemon, the only process that holds the vault
+.SH SYNOPSIS
+.B voultd
+.RB [ \-\-help | \-\-version ]
+.SH DESCRIPTION
+Started at login by the systemd user service \fIvoultd.service\fR, or by the app.
+It starts locked. The vault is in \fI~/.local/share/voult\fR.
+.PP
+To stop it starting at login, run
+.BR "systemctl \-\-user mask voultd.service" .

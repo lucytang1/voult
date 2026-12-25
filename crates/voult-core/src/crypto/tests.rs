@@ -19,11 +19,7 @@ fn recovery() -> RecoverySecret {
 }
 
 fn device() -> DeviceKeys {
-    DeviceKeys {
-        sign: SIGN,
-        kem: KEM,
-        net: NET,
-    }
+    DeviceKeys::from_bytes(SIGN, KEM, NET)
 }
 
 fn unhex<const N: usize>(text: &str) -> [u8; N] {
@@ -188,12 +184,27 @@ fn epoch_id_data_key_and_tags() {
 
 #[test]
 fn signature_is_over_context_then_message() {
-    let message = [[6u8; 32], [7; 32], [8; 32]].concat();
+    // vault, old, new, author and two parents, as in tests/vectors.py.
+    let message = crate::member::Cosign::message(
+        crate::VaultId([6; 32]),
+        crate::PrincipalId([7; 32]),
+        crate::PrincipalId([8; 32]),
+        crate::PrincipalId([9; 32]),
+        &[crate::FrameHash([10; 32]), crate::FrameHash([11; 32])],
+    );
+    assert_eq!(
+        hex::encode(message),
+        "0606060606060606060606060606060606060606060606060606060606060606\
+         0707070707070707070707070707070707070707070707070707070707070707\
+         0808080808080808080808080808080808080808080808080808080808080808\
+         0909090909090909090909090909090909090909090909090909090909090909\
+         cfdfcbc7bddad79f64457059b7332192adfe709d296919f4b319b8665fad9056"
+    );
     let keys = recovery().keys();
     let signature = keys.sign("voult/1/cosign", &message);
     assert_eq!(
         hex::encode(signature),
-        "2a83d7c026ee5fe8a1d1e9a0e13f2c0697fdf82adae54512fa74cb9fb6f0ce1d56a799b86800c961371a17869a72ddb3bb7c1cf1e105b3109965e0ff3beb2a02"
+        "801c41f67dadb1a1f5e4f1aa0dd1b30ad1e611c031bbbbbf4e72b3bfcad325354305d445196459896b49f24b800917e4c47c588ce88f737dfcd16f60bb947001"
     );
     let public = keys.pubs().sign;
     assert_eq!(
@@ -403,9 +414,9 @@ fn an_opened_key_must_hash_to_the_epoch_id() {
 #[test]
 fn generated_secrets_are_random_and_independent() {
     let (a, b) = (DeviceKeys::generate(), DeviceKeys::generate());
-    let mut all = vec![a.sign, a.kem, a.net, b.sign, b.kem, b.net];
-    all.extend([Key::random().0, Key::random().0]);
-    all.extend([EpochKey::random().0.0, EpochKey::random().0.0]);
+    let mut all = vec![*a.sign, *a.kem, *a.net, *b.sign, *b.kem, *b.net];
+    all.extend([*Key::random().0, *Key::random().0]);
+    all.extend([*EpochKey::random().0.0, *EpochKey::random().0.0]);
     let count = all.len();
     all.sort_unstable();
     all.dedup();

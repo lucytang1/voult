@@ -3,25 +3,22 @@
 //!
 //! Locking replaces the shell, which drops every view that held vault content.
 
-use std::time::Duration;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::WindowExt as _;
-use gpui_component::input::{Input, InputEvent, InputState};
-use logger::Metadata;
 use voult_core::FolderId;
-use voult_proto::app::{Notice, Provider, SyncState, SyncStatus, VaultState};
+use voult_proto::app::{Request, VaultState};
 
-use crate::LOG;
 use crate::daemon::{self, Link};
-use crate::items::{ItemsScreen, Sidebar};
 use crate::prompts::{Prompt, PromptView};
-use crate::settings::{DevicesScreen, SettingsScreen};
+use crate::removed::RemovedView;
 use crate::setup::Setup;
-use crate::theme::{self, color};
-use crate::ui::{self, DialogFocus, keys};
+use crate::ui::{self, DialogFocus};
 use crate::unlock::UnlockForm;
+
+mod view;
+
+use self::view::Shell;
 
 /// Where the user is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,7 +76,7 @@ enum Content {
     Setup(Entity<Setup>),
     Unlock(Entity<UnlockForm>),
     Shell(Entity<Shell>),
-    Removed,
+    Removed(Entity<RemovedView>),
 }
 
 pub struct MainWindow {
@@ -87,7 +84,9 @@ pub struct MainWindow {
     prompt: Option<Entity<PromptView>>,
     /// "Discard your changes?"
     closing: Option<DialogFocus>,
-    _subs: Vec<Subscription>,
+    _subs: [Subscription; 3],
+    /// Watches the setup steps while they are the content.
+    _setup: Option<Subscription>,
 }
 
 impl MainWindow {
@@ -105,11 +104,18 @@ impl MainWindow {
                 cx.notify();
             }
         });
+        let front = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                daemon::focused(cx);
+                this.seen(window, cx);
+            }
+        });
         let mut this = Self {
             content: Content::Waiting,
             prompt: None,
             closing: None,
-            _subs: vec![sub, asked],
+            _subs: [sub, asked, front],
+            _setup: None,
         };
         this.sync(window, cx);
         this
@@ -123,7 +129,7 @@ impl MainWindow {
             | (Content::Setup(_), Some(VaultState::None))
             | (Content::Unlock(_), Some(VaultState::Locked))
             | (Content::Shell(_), Some(VaultState::Unlocked))
-            | (Content::Removed, Some(VaultState::Removed)) => true,
+            | (Content::Removed(_), Some(VaultState::Removed)) => true,
             // Setup stays for its last step after the vault exists.
             (Content::Setup(setup), Some(VaultState::Unlocked)) => setup.read(cx).wants_to_stay(),
             _ => false,
@@ -144,17 +150,19 @@ impl MainWindow {
                 None => Content::Waiting,
                 Some(VaultState::None) => {
                     let setup = cx.new(|cx| Setup::new(window, cx));
-                    self._subs.truncate(2);
-                    self._subs.push(
-                        cx.observe_in(&setup, window, |this, _, window, cx| this.sync(window, cx)),
-                    );
+                    self._setup =
+                        Some(cx.observe_in(&setup, window, |this, _, window, cx| {
+                            this.sync(window, cx)
+                        }));
                     Content::Setup(setup)
                 }
                 Some(VaultState::Locked) => {
                     Content::Unlock(cx.new(|cx| UnlockForm::new(window, cx)))
                 }
                 Some(VaultState::Unlocked) => Content::Shell(cx.new(|cx| Shell::new(window, cx))),
-                Some(VaultState::Removed) => Content::Removed,
+                Some(VaultState::Removed) => {
+                    Content::Removed(cx.new(|cx| RemovedView::new(window, cx)))
+                }
             };
             cx.notify();
         }
@@ -171,12 +179,21 @@ impl MainWindow {
             .filter(|_| session.unlocked())
             .and_then(Prompt::from_status);
         let shown = self.prompt.as_ref().map(|p| p.read(cx).prompt().clone());
-        if shown == prompt {
-            return;
+        if shown != prompt {
+            self.close_prompt(window, cx);
+            self.prompt = prompt.map(|p| cx.new(|cx| PromptView::in_dialog(p, window, cx)));
+            cx.notify();
         }
-        self.close_prompt(window, cx);
-        self.prompt = prompt.map(|p| cx.new(|cx| PromptView::in_dialog(p, window, cx)));
-        cx.notify();
+        // Every time: the daemon starts waiting anew when a question is raised.
+        self.seen(window, cx);
+    }
+
+    /// Tells the daemon that the question is in front of the user. Silence makes
+    /// it raise a notification.
+    fn seen(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() && window.is_window_active() {
+            daemon::request(cx, Request::PromptSeen).detach();
+        }
     }
 
     fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,7 +232,8 @@ impl MainWindow {
                             window.defer(cx, |window, _| window.remove_window());
                         }),
                 )
-                .on_dismiss(dismiss),
+                .on_dismiss(dismiss)
+                .priority(2),
         )
     }
 
@@ -223,11 +241,7 @@ impl MainWindow {
         match &self.content {
             Content::Setup(setup) => setup.clone().into_any_element(),
             Content::Unlock(form) => form.clone().into_any_element(),
-            Content::Removed => ui::empty(
-                "This computer was removed",
-                "Another computer removed it from your vault. Voult here can no longer open it.",
-            )
-            .into_any_element(),
+            Content::Removed(view) => view.clone().into_any_element(),
             Content::Waiting => {
                 let session = daemon::session(cx);
                 match session.read(cx).link {
@@ -246,8 +260,10 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame first: it starts the count of this frame's static texts.
+        let frame = ui::frame(window, cx);
         let body = self.standalone(cx);
-        ui::frame(window, cx)
+        frame
             // The shell has its own title bar.
             .when(!matches!(self.content, Content::Shell(_)), |d| {
                 d.child(
@@ -260,247 +276,8 @@ impl Render for MainWindow {
                 )
             })
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            // Above the dialogs of the screens, which are deferred too.
             .children(self.prompt.clone())
             .children(self.discard_dialog(cx))
-    }
-}
-
-struct Shell {
-    nav: Entity<Nav>,
-    sidebar: Entity<Sidebar>,
-    items: Entity<ItemsScreen>,
-    devices: Entity<DevicesScreen>,
-    settings: Entity<SettingsScreen>,
-    search: Entity<InputState>,
-    focus: FocusHandle,
-    _subs: Vec<Subscription>,
-    /// Keeps "Synced 2 min ago" true.
-    _tick: Task<()>,
-}
-
-impl Shell {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let nav = cx.new(|_| Nav { place: Place::All });
-        let search = ui::input_state(window, cx, "Search", "");
-        // What was typed must not outlive a lock; the tests watch for this.
-        search.update(cx, |_, cx| {
-            cx.on_release(|_, _| LOG.debug("search field released", Metadata::new()))
-                .detach();
-        });
-        let sidebar = cx.new(|cx| Sidebar::new(nav.clone(), window, cx));
-        let items = cx.new(|cx| ItemsScreen::new(nav.clone(), search.clone(), window, cx));
-        let devices = cx.new(|cx| DevicesScreen::new(window, cx));
-        let settings = cx.new(|cx| SettingsScreen::new(window, cx));
-        let focus = cx.focus_handle();
-        let session = daemon::session(cx);
-        let subs = vec![
-            cx.observe(&nav, |_, _, cx| cx.notify()),
-            cx.observe(&session, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.focus_results(window, cx),
-                InputEvent::Change => this.show_items(cx),
-                _ => {}
-            }),
-            // Keys keep working when the focused element goes away.
-            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
-        ];
-        search.update(cx, |search, cx| search.focus(window, cx));
-        let tick = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        });
-        Self {
-            nav,
-            sidebar,
-            items,
-            devices,
-            settings,
-            search,
-            focus,
-            _subs: subs,
-            _tick: tick,
-        }
-    }
-
-    /// Searching from Devices or Settings goes back to the items.
-    fn show_items(&mut self, cx: &mut Context<Self>) {
-        self.nav.update(cx, |nav, cx| {
-            if matches!(nav.place, Place::Devices | Place::Settings) {
-                nav.go(Place::All, cx);
-            }
-        });
-    }
-
-    fn focus_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_items(cx);
-        self.items
-            .update(cx, |items, cx| items.focus_list(window, cx));
-    }
-
-    fn sync_line(&self, sync: &SyncStatus) -> impl IntoElement + use<> {
-        let provider = match sync.mailbox {
-            Some(Provider::Drive) => "Drive",
-            Some(Provider::Dropbox) => "Dropbox",
-            _ => "the backup folder",
-        };
-        let (text, warn): (String, bool) = match sync.state {
-            SyncState::NotBackedUp => ("Not backed up".into(), false),
-            SyncState::Synced => match sync.last_ms {
-                Some(ms) => (format!("Synced {}", ui::ago(ms)), false),
-                None => ("Synced".into(), false),
-            },
-            SyncState::Syncing => ("Syncing…".into(), false),
-            SyncState::Waiting => (format!("Waiting for {provider}"), false),
-            SyncState::SignInNeeded => (format!("Sign in to {provider} again"), true),
-        };
-        let nav = self.nav.clone();
-        let tone = color(if warn { theme::WARN } else { theme::MUTED });
-        div()
-            .id("sync-line")
-            .role(Role::Button)
-            .aria_label(text.clone())
-            .tab_index(0)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(theme::CONTROL)
-            .px_2()
-            .rounded(theme::RADIUS)
-            .text_size(theme::SMALL)
-            .text_color(tone)
-            .cursor_pointer()
-            .hover(|s| s.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
-            .focus_visible(ui::focus_ring)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| nav.update(cx, |nav, cx| nav.go(Place::Settings, cx)))
-            .when(warn, |d| d.child(ui::icon("triangle-alert", tone)))
-            .child(text)
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let session = daemon::session(cx);
-        let sync = session.read(cx).status.as_ref().map(|s| s.sync.clone());
-        let search = div()
-            .w(theme::LIST - px(16.))
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // Down moves into the results.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "down" {
-                    cx.stop_propagation();
-                    this.focus_results(window, cx);
-                }
-            }))
-            .child(
-                Input::new(&self.search)
-                    .aria_label("Search")
-                    .prefix(ui::icon("search", color(theme::MUTED)))
-                    .cleanable(true)
-                    .h(theme::CONTROL),
-            );
-        ui::title_bar()
-            .child(
-                div()
-                    .w(theme::SIDEBAR - px(16.))
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Voult"),
-            )
-            .child(search)
-            .child(div().flex_1())
-            .children(sync.map(|sync| self.sync_line(&sync)))
-            .child(
-                ui::button("lock", "Lock")
-                    .icon("lock")
-                    .ghost()
-                    .on_click(|_, _, cx| daemon::lock(cx)),
-            )
-    }
-
-    fn notices(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let session = daemon::session(cx);
-        let notices = session.read(cx).notices();
-        notices
-            .into_iter()
-            .enumerate()
-            .map(|(i, n)| {
-                let text = match &n {
-                    Notice::PasswordChangedElsewhere { device_name } => {
-                        let name = ui::short_name(device_name);
-                        format!("Your Voult password was changed on {name}.")
-                    }
-                    Notice::RecoveryFileReplaced { device_name } => {
-                        let name = ui::short_name(device_name);
-                        format!("The recovery file was replaced on {name}.")
-                    }
-                    Notice::DeviceAdded { device_name } => {
-                        format!("{} was added to your vault.", ui::short_name(device_name))
-                    }
-                    Notice::RemovedHere => "This computer was removed from your vault.".into(),
-                };
-                let session = session.clone();
-                ui::notice(text).child(
-                    ui::button(("dismiss", i), "Dismiss")
-                        .ghost()
-                        .on_click(move |_, _, cx| {
-                            session.update(cx, |s, cx| s.dismiss(n.clone(), cx))
-                        }),
-                )
-            })
-            .collect()
-    }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let screen: AnyElement = match self.nav.read(cx).place {
-            Place::Devices => self.devices.clone().into_any_element(),
-            Place::Settings => self.settings.clone().into_any_element(),
-            _ => self.items.clone().into_any_element(),
-        };
-        let radii = ui::corners(window, cx);
-        div()
-            .key_context("Shell")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &keys::Search, window, cx| {
-                this.show_items(cx);
-                this.search
-                    .update(cx, |search, cx| search.focus(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &keys::NewItem, window, cx| {
-                this.show_items(cx);
-                this.items
-                    .update(cx, |items, cx| items.new_item(window, cx));
-            }))
-            // One step back: an unused Esc clears the search.
-            .on_action(cx.listener(|this, _: &keys::Back, window, cx| {
-                this.search.update(cx, |search, cx| {
-                    search.set_value("", window, cx);
-                    search.focus(window, cx);
-                });
-                cx.notify();
-            }))
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.title_bar(cx))
-            .children(self.notices(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded_bl(radii.bottom_left)
-                    .rounded_br(radii.bottom_right)
-                    .child(self.sidebar.clone())
-                    .child(div().flex().flex_1().min_w_0().h_full().child(screen)),
-            )
     }
 }

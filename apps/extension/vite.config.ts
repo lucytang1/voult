@@ -14,7 +14,7 @@ function copyManifest(): Plugin {
   };
 }
 
-// M0 build: one Vite invocation emits the three MV3 contexts.
+// One Vite invocation emits the three MV3 contexts.
 //  - popup: full React page (src/popup/index.html entry)
 //  - service worker: single-file IIFE (no DOM, no React)
 //  - content script: single-file IIFE (isolated world, no page access)
@@ -41,6 +41,4 @@ export default defineConfig({
       },
     },
   },
-  // The extension never fetches remote code (MV3 CSP: script-src 'self').
-  server: { port: 5174 },
 });

@@ -44,3 +44,4 @@ jobs:
       - run: cargo test --release -p voult-core --features testkit --test convergence --test adversary
         env:
           VOULT_CASES: "100000"
+          VOULT_THREADS: "4"

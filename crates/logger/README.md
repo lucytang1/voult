@@ -190,7 +190,9 @@ metadata:
 `init()` installs this crate as the global `log` backend. That makes Actix
 request logs, SeaORM/SQLx records, and other dependency logs use the same
 `VOULT_LOG_LEVEL` filter and output format. `log::Level::Info` is rendered as
-`LOG`; `Debug`/`Trace` are rendered as `DEBUG`.
+`LOG`. Dependency `Debug`/`Trace` records are never written, whatever the level:
+they repeat what passes through them (the app's text shaping logs every line it
+draws). `debug` applies to first-party `Logger` calls.
 
 Only one global `log` backend can exist. If another backend was installed
 first, `init()` prints a warning and leaves it in place; direct `logger` /
@@ -201,8 +203,8 @@ first, `init()` prints a warning and leaves it in place; direct `logger` /
 The logger does not redact anything. Never log master passwords, vault keys,
 wrapped key envelopes, verifiers, recovery keys/proofs, session cookies, OAuth
 codes/tokens, request bodies, or plaintext vault data. Metadata is not exempt.
-Debug-level third-party logs may include SQL text and bound parameters; keep
-production at `log`/`info`.
+Third-party `info` logs may still include SQL text; keep that in mind before
+logging anything through the facade.
 
 ## Tests
 

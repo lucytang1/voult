@@ -1,64 +1,51 @@
-# Voult Extension — Store Listing Draft (M3)
+# Voult Extension: store listing draft
 
 ## Basics
 
 - **Name:** Voult
-- **Short description:** Save logins and fill them on login pages. Zero-knowledge — the server only ever sees ciphertext.
+- **Short description:** Fill and save your logins with the Voult app on this computer.
 - **Category:** Productivity
-- **Minimum server version:** Voult server with `/api` vault endpoints (same origin release as extension 0.1.0). Localhost-only in v1.
+- **Requires:** the Voult desktop app (Linux). Browsers installed as Snap or
+  Flatpak packages are not supported.
 
 ## Long description (draft)
 
-Voult is a self-hosted, zero-knowledge password manager. This companion
-extension does two things: it offers to save logins when you sign in, and it
-suggests the right login when you return to a login page. It also remembers
-that you signed in with SSO — "Continue with Google / GitHub" — and, when your
-vault already knows your accounts for that provider, lets you pick the right
-one so you can always tell which of your accounts belongs to which site. Your
-master password and vault key never leave the browser; the server stores only
-encrypted data and can never read your passwords.
+Voult is a password manager that keeps your logins on your own computers. This
+extension connects your browser to the Voult app: it suggests logins when you
+click a sign-in field, offers to save or update them after you sign in,
+generates passwords for new accounts, and remembers which account you use with
+"Continue with Google" and similar buttons. Unlocking the app unlocks the
+extension, and you never type your master password in the browser.
 
-## Permission justifications (for review + listing)
+The extension keeps no copy of your vault.
 
-| Permission | Why (narrowest use) |
+## Permission justifications
+
+| Permission | Why |
 |---|---|
-| `storage` | Server URL, lock timeout, active vault id, never-list. Never keys/plaintext. |
-| `activeTab` | Read the active tab's URL to rank logins + message its content script to fill on click. |
-| `scripting` | Reserved for v1.1 programmatic injection tightening (currently unused beyond declared content scripts). |
-| `idle` | Lock the vault immediately when the screen locks. |
-| `alarms` | Enforce the configurable inactivity auto-lock (default 5 min). |
-| `host_permissions: http://localhost:8080/*` | Talk to the local Voult server API (`/api`) with the session cookie. v1 is localhost-only; remote servers must use https. |
+| `nativeMessaging` | Talk to the Voult app on this computer. |
+| `storage` | A random id for this browser profile, so the app can approve it, and the popup's folder filter for the session. |
+| `activeTab` | When you open the popup or press the shortcut, see which site the tab is on. |
+| `scripting` | At that moment, identify the tab's current document so a login is filled only there. |
+| Content scripts on `https://*/*` and local `http` addresses | Find sign-in fields, show suggestions and the save card. Top frame only. |
 
-Content scripts match `https://*/*`, `http://localhost/*`,
-`http://127.0.0.1/*` (top frame only) to detect login forms. No
-`<all_urls>` network grant; no `cookies`, `webRequest`, or
+No host permissions, `cookies`, `webRequest`, `tabs` or
 `web_accessible_resources`.
 
-## Privacy policy (summary for the listing)
+## Privacy
 
-- No analytics, no telemetry, no remote code.
-- The extension stores: server URL, settings, per-vault device envelope
-  (already known to your own server), and encrypted vault data fetched from
-  **your** configured server.
-- Passwords exist only in memory while unlocked and in the decrypted instants
-  of fill/save. Nothing is transmitted anywhere except your configured Voult
-  server, and the server receives only ciphertext, KDF parameters, and the
-  authentication verifier — never passwords or keys.
-- Contact / data-deletion: delete the extension (clears extension storage),
-  then use the web app to manage server-side vault data.
+- No analytics, telemetry, remote code or network requests.
+- Stored in the browser: the random browser id and, for the session, a folder id.
+- Passwords pass through the extension only to fill a field, show or copy one
+  you asked for, or save one you just submitted. They are never written to
+  browser storage.
+- Data goes only to the Voult app on the same computer.
 
-## Release checklist (before every listing upload)
+## Release checklist
 
-1. `packages/vault-core`: `npm test` (28 tests) + `npm run build` clean.
-2. `apps/extension`: `npm run build` clean; `dist/` loads unpacked with zero
-   manifest/CSP errors; popup renders; suggest/fill/save matrices pass (§M1–M2
-   in README).
-3. `manifest.json` version == `src/background/version.ts` (both `0.1.0`
-   today) == listing version.
-4. `CORS_ORIGINS` on the target server includes the listing's
-   `chrome-extension://<id>`; production servers enforce https +
-   `SESSION_COOKIE_SECURE=true`.
-5. No `console.*` with secrets in the shipped bundle (`site/username` only in
-   local warn paths where unavoidable — none today).
-6. Phishing fixtures re-run: lookalike host, IDN, iframe embed, http page,
-   multi-credential disambiguation.
+1. `npm test`, `npm run build` and `scripts/test-desktop/test_extension.py` pass.
+2. The manual checks in `README.md` pass.
+3. `manifest.json` version matches the listing.
+4. The store's extension id is added to the host's allowed origins
+   (`crates/voult-browser-host`), and the `key` is removed from the store upload
+   if the store assigns its own.

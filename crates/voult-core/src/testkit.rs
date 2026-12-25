@@ -4,20 +4,23 @@
 //! them edit, change the membership and exchange frames in any order. Panics on
 //! anything that must not happen, since it only runs in tests.
 //!
-//! A seed fixes every choice made here. Keys, nonces and therefore frame hashes
-//! stay random, so a failing seed reproduces the same kind of history, not the
-//! same bytes.
+//! A seed fixes every choice made here. Under [`seeded`] it fixes keys and
+//! nonces too, so a failing case replays byte for byte.
 
+pub mod flood;
+
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use crate::crypto::{DeviceKeys, PasswordRecord, Principal, RecoverySecret};
+use crate::fold::{COPY_MARK, copy_id};
 use crate::frame::{Frame, FrameKind};
-use crate::graph::Graph;
+use crate::graph::{Counting, Graph};
 use crate::ids::{FolderId, FrameHash, ItemId, PrincipalId};
 use crate::items;
 use crate::member::Membership;
-use crate::ops::{Op, Secret, Value};
+use crate::ops::{self, Op, Secret, Value};
 use crate::vault::{Vault, VaultError};
 
 /// SplitMix64. Good enough to choose test actions.
@@ -53,6 +56,36 @@ impl Rng {
     }
 }
 
+thread_local! {
+    static RANDOMNESS: RefCell<Option<Rng>> = const { RefCell::new(None) };
+}
+
+/// Runs `work` with every random byte this thread draws in this crate taken from
+/// `seed`. For tests: keys made this way are no secret.
+pub fn seeded<T>(seed: u64, work: impl FnOnce() -> T) -> T {
+    /// Puts the previous source back, also when `work` panics.
+    struct Restore(Option<Rng>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RANDOMNESS.set(self.0.take());
+        }
+    }
+    let _restore = Restore(RANDOMNESS.replace(Some(Rng::new(seed))));
+    work()
+}
+
+/// Fills `out` when this thread is [`seeded`].
+pub(crate) fn fill_seeded(out: &mut [u8]) -> bool {
+    RANDOMNESS.with_borrow_mut(|source| {
+        let Some(rng) = source else { return false };
+        for chunk in out.chunks_mut(8) {
+            let bytes = rng.next_u64().to_le_bytes();
+            chunk.iter_mut().zip(bytes).for_each(|(out, b)| *out = b);
+        }
+        true
+    })
+}
+
 /// The `n`th computer identity. The same number gives the same keys.
 pub fn identity(n: u32) -> DeviceKeys {
     let key = |role: u8| {
@@ -60,11 +93,7 @@ pub fn identity(n: u32) -> DeviceKeys {
         out[..4].copy_from_slice(&n.to_le_bytes());
         out
     };
-    DeviceKeys {
-        sign: key(1),
-        kem: key(2),
-        net: key(3),
-    }
+    DeviceKeys::from_bytes(key(1), key(2), key(3))
 }
 
 /// The `n`th recovery secret.
@@ -77,11 +106,14 @@ pub fn recovery_secret(n: u32) -> RecoverySecret {
 /// A password record that costs nothing to make; one of two different ones.
 pub fn password(n: usize) -> PasswordRecord {
     static RECORDS: OnceLock<[PasswordRecord; 2]> = OnceLock::new();
+    // Seeded on their own: whichever case comes first makes them for all.
     let records = RECORDS.get_or_init(|| {
-        [
-            PasswordRecord::cheap("first"),
-            PasswordRecord::cheap("second"),
-        ]
+        seeded(0, || {
+            [
+                PasswordRecord::cheap("first"),
+                PasswordRecord::cheap("second"),
+            ]
+        })
     });
     records[n % 2].clone()
 }
@@ -110,7 +142,155 @@ pub struct Computer {
     pub vault: Vault,
     /// Received frames that wait for their parents.
     pub pending: Vec<Frame>,
+    /// The notes of 4.8, kept as the store keeps them: from
+    /// [`Graph::to_note`] after every change.
+    pub noted: HashSet<FrameHash>,
+    pub shown: HashSet<FrameHash>,
+    /// To check the export against, the obvious way: every data frame this
+    /// computer ever counted and could read while it was a member, and every
+    /// one that counted in the last view it held as one.
+    pub seen: HashSet<FrameHash>,
+    pub last: HashSet<FrameHash>,
 }
+
+impl Computer {
+    /// A computer that starts with what `vault` holds. `disk` is the computer
+    /// whose storage it takes over, if any ("Take back control").
+    pub fn new(keys: DeviceKeys, vault: Vault, disk: Option<&Computer>) -> Self {
+        let mut computer = Self {
+            id: keys.id(),
+            keys,
+            vault,
+            pending: Vec::new(),
+            noted: disk.map(|d| d.noted.clone()).unwrap_or_default(),
+            shown: disk.map(|d| d.shown.clone()).unwrap_or_default(),
+            seen: disk.map(|d| d.seen.clone()).unwrap_or_default(),
+            last: disk.map(|d| d.last.clone()).unwrap_or_default(),
+        };
+        let all = computer.vault.graph().ordered().to_vec();
+        computer.note(&all);
+        computer
+    }
+
+    /// Call after the log gained the frames `added`.
+    pub fn note(&mut self, added: &[FrameHash]) {
+        let graph = self.vault.graph();
+        let Some(counting) = graph.to_note(self.id, added) else {
+            return;
+        };
+        match counting {
+            Counting::Added(hashes) => {
+                self.noted.extend(&hashes);
+                self.shown.extend(hashes);
+            }
+            Counting::All(hashes) => {
+                self.noted.extend(&hashes);
+                self.shown = hashes.into_iter().collect();
+            }
+        }
+        let keys = self.vault.epoch_keys();
+        let readable = |hash: &&FrameHash| {
+            let epoch = graph.get(hash).and_then(|f| f.header().epoch);
+            epoch.is_some_and(|e| keys.contains_key(&e))
+        };
+        let counts = graph.ordered().iter().filter(|h| graph.counts(h));
+        self.last = counts.copied().collect();
+        self.seen.extend(self.last.iter().filter(readable));
+    }
+
+    /// Checks what this computer would export (4.8). Everything in the last
+    /// view it showed as a member is there unchanged, the rest is marked as a
+    /// copy, and no value it ever showed is missing unless a noted write
+    /// replaced or purged it. Returns the number of copies.
+    pub fn check_export(&self, member: bool) -> usize {
+        let export = self.vault.salvage(&self.noted, &self.shown);
+        // The last view, folded with the keys held now: what was unreadable
+        // then counted all the same.
+        let view = self.vault.salvage(&self.last, &self.last);
+        if member {
+            assert!(view == *self.vault.state(), "the view is stale");
+        }
+        assert!(self.seen.is_subset(&self.noted), "shown but not noted");
+        assert!(export.settings == view.settings, "settings changed");
+        assert!(export.password.as_ref().map(|p| p.0) == view.password.as_ref().map(|p| p.0));
+        for (id, name) in &view.folders {
+            assert_eq!(export.folders.get(id), Some(name), "folder changed");
+        }
+        for (id, item) in &view.items {
+            assert!(export.items.get(id) == Some(item), "changed: {id:?}");
+        }
+        let extra = || (export.items.iter()).filter(|(id, _)| !view.items.contains_key(id));
+        for (id, item) in extra() {
+            let title = item.text(items::TITLE);
+            assert!(title.ends_with(COPY_MARK), "an unmarked copy: {id:?}");
+        }
+
+        // Every write of every noted frame that can be read.
+        let graph = self.vault.graph();
+        let mut writes: Vec<Written> = Vec::new();
+        for hash in graph.ordered().iter().filter(|h| self.noted.contains(h)) {
+            let frame = graph.get(hash).expect("ordered");
+            let epoch = frame.header().epoch.expect("a data frame");
+            let Some(key) = self.vault.epoch_keys().get(&epoch) else {
+                continue;
+            };
+            let plain = frame.open(key).expect("open");
+            let ops = ops::decode(&plain).expect("decode");
+            for (index, op) in ops.into_iter().enumerate() {
+                match op {
+                    Op::Set { item, field, value } => {
+                        writes.push((*hash, index, item, Some((field, value))));
+                    }
+                    Op::Purge { item } => writes.push((*hash, index, item, None)),
+                    _ => {}
+                }
+            }
+        }
+        let after = |b: &(FrameHash, usize), a: &(FrameHash, usize)| {
+            if a.0 == b.0 {
+                b.1 > a.1
+            } else {
+                graph.is_ancestor(&a.0, &b.0)
+            }
+        };
+        for (frame, index, item, write) in &writes {
+            let Some((field, value)) = write else {
+                continue;
+            };
+            let empty = matches!(value, Value::Empty);
+            if empty || !self.seen.contains(frame) {
+                continue;
+            }
+            // In the item itself or in one of its copies.
+            let held = std::iter::once(*item)
+                .chain((0..self.noted.len()).map_while(|n| {
+                    let id = copy_id(*item, n);
+                    export.items.contains_key(&id).then_some(id)
+                }))
+                .filter_map(|id| export.items.get(&id)?.fields.get(field))
+                .any(|f| {
+                    let rivals = f.rivals.iter().map(|&r| &f.writes[r]);
+                    (f.writes[..1].iter().chain(rivals))
+                        .any(|w| w.value == *value || marked(&w.value, value))
+                });
+            let replaced = writes.iter().any(|(f, i, other, w)| {
+                let same = w.as_ref().is_none_or(|(name, _)| name == field);
+                other == item && same && after(&(*f, *i), &(*frame, *index))
+            });
+            assert!(held || replaced, "lost {field} of {item:?}");
+        }
+        extra().count()
+    }
+}
+
+/// Whether `held` is the title `value` as a copy shows it.
+fn marked(held: &Value, value: &Value) -> bool {
+    matches!((held, value), (Value::Text(held), Value::Text(title))
+        if *held == format!("{title} {COPY_MARK}"))
+}
+
+/// A `Set` (with field and value) or a `Purge`, and where it is.
+type Written = (FrameHash, usize, ItemId, Option<(String, Value)>);
 
 /// Most computers a run ever creates.
 const MAX_COMPUTERS: usize = 8;
@@ -140,12 +320,7 @@ impl Sim {
             Vault::create("Test", "c0", password(0), &secret, keys.clone(), 1).expect("create");
         let mut sim = Self {
             rng: Rng::new(seed),
-            computers: vec![Computer {
-                id: keys.id(),
-                keys,
-                vault,
-                pending: Vec::new(),
-            }],
+            computers: vec![Computer::new(keys, vault, None)],
             frames: Vec::new(),
             views: HashMap::new(),
             secrets: vec![secret],
@@ -173,6 +348,8 @@ impl Sim {
 
     /// Notes the frames computer `by` just wrote.
     pub fn record(&mut self, by: usize, frames: Vec<Frame>) {
+        let written: Vec<FrameHash> = frames.iter().map(Frame::hash).collect();
+        self.computers[by].note(&written);
         let view = Arc::new(self.computers[by].vault.graph().membership().clone());
         for frame in frames {
             self.views.insert(frame.hash(), Arc::clone(&view));
@@ -272,6 +449,7 @@ impl Sim {
             received.rejected
         );
         computer.pending = received.waiting.into_iter().map(|(f, _)| f).collect();
+        computer.note(&received.added);
     }
 
     /// An unreliable link: some of what `to` lacks arrives, shuffled, some twice.
@@ -339,12 +517,8 @@ impl Sim {
         let frames = by.add_device(keys.pubs(), &name, now).expect("add");
         let graph = copy_graph(by.graph());
         self.record(c, frames);
-        self.computers.push(Computer {
-            id: keys.id(),
-            vault: Vault::open(graph, keys.clone()),
-            keys,
-            pending: Vec::new(),
-        });
+        let vault = Vault::open(graph, keys.clone());
+        self.computers.push(Computer::new(keys, vault, None));
         Some(self.computers.len() - 1)
     }
 
@@ -373,7 +547,7 @@ impl Sim {
             .vault
             .graph()
             .membership()
-            .current_recovery();
+            .current_recovery()?;
         let current = current.id();
         self.secrets.iter().find(|s| s.keys().id() == current)
     }
@@ -417,6 +591,11 @@ impl Sim {
             .copied()
             .filter(|_| self.rng.chance(60))
             .collect();
+        // This computer's old identity, and some removed ones.
+        let history: Vec<PrincipalId> = (membership.removed.iter().copied())
+            .filter(|_| self.rng.chance(30))
+            .chain([self.computers[c].id])
+            .collect();
         let keys = if removed {
             self.next_identity()
         } else {
@@ -431,19 +610,15 @@ impl Sim {
             keys.clone(),
             "reset",
             &keep,
+            &history,
             now,
         );
         let (vault, frames) = match written {
             Ok(written) => written,
-            Err(VaultError::RecoveryReplaced) => return,
+            Err(VaultError::RecoveryReplaced | VaultError::CannotTakeBack) => return,
             Err(e) => panic!("take back control: {e}"),
         };
-        let computer = Computer {
-            id: keys.id(),
-            keys,
-            vault,
-            pending: Vec::new(),
-        };
+        let computer = Computer::new(keys, vault, Some(&self.computers[c]));
         let at = if removed {
             self.computers.push(computer);
             self.computers.len() - 1
@@ -471,12 +646,7 @@ impl Sim {
             Err(VaultError::RecoveryReplaced) => return,
             Err(e) => panic!("recover: {e}"),
         };
-        self.computers.push(Computer {
-            id: keys.id(),
-            keys,
-            vault,
-            pending: Vec::new(),
-        });
+        self.computers.push(Computer::new(keys, vault, None));
         self.record(self.computers.len() - 1, frames);
     }
 

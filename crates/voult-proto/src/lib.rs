@@ -11,9 +11,11 @@
 
 pub mod app;
 pub mod browser;
+mod display;
 mod frame;
 mod text;
 
+pub use display::shown;
 pub use frame::{FrameError, MAX_APP, MAX_BROWSER, client, read, write};
 pub use text::{Bytes, Text};
 
@@ -75,6 +77,12 @@ pub enum Event {
     /// The browser prompt was answered or expired.
     BrowserRequestGone,
     BrowserApproved,
+    /// `Status.recovery_file_lost` changed.
+    RecoveryFileLost {
+        lost: bool,
+    },
+    /// `Status.take_back_undone` became true.
+    TakeBackUndone,
     /// Something the user should be told once.
     Notice(app::Notice),
 }
@@ -103,6 +111,8 @@ pub enum Code {
     Invalid,
     NeedsApproval,
     RecoveryFile,
+    /// There is a file there already.
+    Exists,
     /// A sign-in to Drive or Dropbox is needed.
     SignIn,
     Offline,
@@ -139,10 +149,13 @@ mod tests {
             Event::BrowserRequest(BrowserPrompt {
                 browser: "b".into(),
                 name: "Chrome".into(),
+                program: None,
             }),
             Event::BrowserRequestGone,
             Event::BrowserApproved,
+            Event::RecoveryFileLost { lost: true },
             Event::Notice(Notice::RemovedHere),
+            Event::TakeBackUndone,
         ] {
             let mut wire = Vec::new();
             write(

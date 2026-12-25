@@ -196,7 +196,10 @@ def main():
     show("vault tag", sha256(b"voult/1/vault-tag", bytes([6]) * 32)[:8])
     show("device tag", sha256(b"voult/1/device-tag", device_id)[:8])
 
-    cosign = b"".join(bytes([n]) * 32 for n in (6, 7, 8))
+    # vault, old, new, author, then SHA-256 of the two parent hashes.
+    cosign = b"".join(bytes([n]) * 32 for n in (6, 7, 8, 9))
+    cosign += sha256(bytes([10]) * 32, bytes([11]) * 32)
+    show("cosign message", cosign)
     show(
         "cosign signature",
         Ed25519PrivateKey.from_private_bytes(recovery_sign).sign(b"voult/1/cosign" + cosign),

@@ -3,7 +3,7 @@
 //! `cargo test -p voult-core --features testkit --test convergence`
 //!
 //! `VOULT_CASES` is the number of cases per test and `VOULT_SEED` the first
-//! seed. Cases already run on all cores. The nightly run is
+//! seed. Cases run on half the cores, or on `VOULT_THREADS`. The nightly run is
 //! `VOULT_CASES=100000 cargo test --release ...`; to spread it over machines,
 //! give each its own range of seeds.
 #![cfg(feature = "testkit")]
@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use voult_core::crypto::{Principal, SealedEpochKey};
 use voult_core::frame::{Frame, FrameKind};
 use voult_core::graph::Graph;
-use voult_core::member::MemberOp;
+use voult_core::member::{MemberOp, Membership};
 use voult_core::ops::{self, Op, Value};
-use voult_core::testkit::{Mix, Sim, copy_graph};
+use voult_core::testkit::{Mix, Sim, copy_graph, seeded};
 use voult_core::vault::Vault;
-use voult_core::{EpochId, FrameHash};
+use voult_core::{EpochId, FrameHash, PrincipalId};
 
 /// About twenty seconds for the whole file in a debug build.
 const DEFAULT_CASES: u64 = 800;
@@ -46,9 +46,15 @@ fn run_cases(case: impl Fn(u64) + Sync) {
     let first = env("VOULT_SEED", 0);
     let end = first + env("VOULT_CASES", DEFAULT_CASES);
     let next = AtomicU64::new(first);
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // The harness runs tests side by side; taking turns keeps the whole
+    // binary within `threads`, not each test.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    // Half the machine, so that a long run leaves it usable.
+    let half = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let threads = env("VOULT_THREADS", half as u64).max(1);
     std::thread::scope(|scope| {
-        for _ in 0..cores {
+        for _ in 0..threads {
             scope.spawn(|| {
                 loop {
                     let seed = next.fetch_add(1, Ordering::Relaxed);
@@ -56,7 +62,7 @@ fn run_cases(case: impl Fn(u64) + Sync) {
                         break;
                     }
                     let _report = Report(seed);
-                    case(seed);
+                    seeded(seed, || case(seed));
                 }
             });
         }
@@ -68,6 +74,10 @@ fn history(seed: u64, mix: Mix) -> Sim {
     let mut sim = Sim::new(seed, 2 + (seed % 4) as usize);
     sim.run(STEPS, mix);
     sim.full_exchange();
+    // 4.8: the export holds the last view shown, and nothing ever shown is lost.
+    for (c, computer) in sim.computers.iter().enumerate() {
+        computer.check_export(sim.is_member(c));
+    }
     sim
 }
 
@@ -296,23 +306,63 @@ fn openable(sim: &Sim, who: &impl Principal) -> BTreeSet<EpochId> {
         .collect()
 }
 
+/// The membership of `frame`'s ancestors: what its writer worked from.
+fn own_view(sim: &Sim, frame: &Frame) -> Membership {
+    let graph = sim.computers[0].vault.graph();
+    let mut below: BTreeSet<FrameHash> = frame.header().parents.iter().copied().collect();
+    let mut queue: Vec<FrameHash> = below.iter().copied().collect();
+    while let Some(hash) = queue.pop() {
+        for parent in &graph.get(&hash).unwrap().header().parents {
+            if below.insert(*parent) {
+                queue.push(*parent);
+            }
+        }
+    }
+    let mut frames = graph
+        .ordered()
+        .iter()
+        .filter(|h| below.contains(h))
+        .map(|h| graph.get(h).unwrap().clone());
+    let genesis = frames.next().expect("genesis is below every frame");
+    let (own, _) = Graph::load(genesis, frames.collect()).expect("genesis is valid");
+    own.membership().clone()
+}
+
+/// A member or the current recovery key.
+fn current_in(view: &Membership, id: &PrincipalId) -> bool {
+    view.is_member(id) || view.current_recovery().is_some_and(|key| key.id() == *id)
+}
+
 /// Nobody who knows a computer is out hands it a key, or writes under one it
 /// holds. Returns how many (removed computer, later epoch) pairs were checked.
 fn assert_removed_are_shut_out(sim: &Sim) -> u64 {
     // At the time of writing: keys only to current principals, data only under
-    // epochs that nobody else holds.
+    // epochs that nobody else holds. A frame can itself change who is current (a
+    // removal can decide a dispute over a recovery file the other way), so what
+    // its writer saw before writing it counts too.
     for frame in &sim.frames {
         let view = &sim.views[&frame.hash()];
-        let current = view.current_recovery().id();
-        let allowed = |id| view.is_member(id) || *id == current;
         if let Some(op) = member_op(frame) {
+            // A rotation seals to the key it names, listed last or not.
+            let new = match &op {
+                MemberOp::RotateRecovery { recovery, .. } => Some(recovery.id()),
+                _ => None,
+            };
+            let mut own = None;
             for s in sealed(&op) {
-                assert!(allowed(&s.recipient), "sealed to an outsider: {frame:?}");
+                let id = &s.recipient;
+                if !current_in(view, id) && Some(*id) != new {
+                    let own = own.get_or_insert_with(|| own_view(sim, frame));
+                    assert!(current_in(own, id), "sealed to an outsider: {frame:?}");
+                }
             }
         } else {
             let epoch = frame.header().epoch.expect("data has an epoch");
-            let holders = &view.holders[&epoch];
-            assert!(holders.iter().all(allowed), "unclean epoch: {frame:?}");
+            if !view.holders[&epoch].iter().all(|id| current_in(view, id)) {
+                let own = own_view(sim, frame);
+                let clean = own.holders[&epoch].iter().all(|id| current_in(&own, id));
+                assert!(clean, "unclean epoch: {frame:?}");
+            }
         }
     }
 
@@ -327,7 +377,8 @@ fn assert_removed_are_shut_out(sim: &Sim) -> u64 {
                 continue;
             };
             let gone = |f: &Frame| sim.views[&f.hash()].removed.contains(&computer.id);
-            if !gone(frame) {
+            // A removal can put its own author out; it did not know that then.
+            if !gone(frame) || !own_view(sim, frame).removed.contains(&computer.id) {
                 continue;
             }
             // A later Reset, or the removal of whoever added the remover, can
@@ -360,8 +411,8 @@ fn assert_removed_are_shut_out(sim: &Sim) -> u64 {
 fn assert_current_read_everything(sim: &Sim) -> u64 {
     let members = sim.members();
     let graph = sim.computers[0].vault.graph();
-    let secret = sim.current_secret(0).expect("every file is kept");
-    let file = openable(sim, &secret.keys());
+    // No file when concurrent rotations have left the vault without one.
+    let file = sim.current_secret(0).map(|s| openable(sim, &s.keys()));
     let all_files: BTreeSet<EpochId> = sim
         .secrets
         .iter()
@@ -375,9 +426,23 @@ fn assert_current_read_everything(sim: &Sim) -> u64 {
     let mut unread = 0;
     for frame in sim.data_frames().filter(|f| graph.counts(&f.hash())) {
         let epoch = frame.header().epoch.expect("data has an epoch");
-        assert!(all_files.contains(&epoch), "key lost for good: {frame:?}");
+        // An epoch made while the vault had no recovery key, and never shared
+        // with one, is for computers only (DESIGN 4.1).
+        if !all_files.contains(&epoch) {
+            let made = sim
+                .frames
+                .iter()
+                .find(|f| member_op(f).as_ref().and_then(created_epoch) == Some(epoch))
+                .expect("every epoch has a frame");
+            assert!(
+                own_view(sim, made).current_recovery().is_none(),
+                "key lost for good: {frame:?}"
+            );
+        }
         if held.contains(&epoch) {
-            assert!(file.contains(&epoch), "recovery file cannot read {frame:?}");
+            if let Some(file) = &file {
+                assert!(file.contains(&epoch), "recovery file cannot read {frame:?}");
+            }
         } else {
             orphaned.insert(epoch);
             unread += 1;

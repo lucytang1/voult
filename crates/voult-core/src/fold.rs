@@ -1,12 +1,14 @@
 //! Turns counted data frames into the current vault. `DESIGN.md` section 6.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use sha2::{Digest, Sha256};
 
 use crate::crypto::{EpochKey, PasswordRecord};
 use crate::frame::{Frame, FrameKind};
 use crate::graph::Graph;
 use crate::ids::{EpochId, FolderId, FrameHash, ItemId, PrincipalId};
-use crate::items::{FOLDER, PASSWORD};
+use crate::items::{FOLDER, PASSWORD, TITLE};
 use crate::ops::{self, Op, Value};
 
 /// Decrypted operations by frame. Kept while unlocked, dropped (and wiped) on lock.
@@ -280,6 +282,11 @@ struct FolderLog<'a> {
 
 impl State {
     pub fn fold(graph: &Graph, opened: &Opened) -> Self {
+        Self::fold_only(graph, opened, |hash| graph.counts(hash))
+    }
+
+    /// The fold of the data frames `takes` picks.
+    pub fn fold_only(graph: &Graph, opened: &Opened, takes: impl Fn(&FrameHash) -> bool) -> Self {
         let mut state = Self::default();
         let mut items: BTreeMap<ItemId, ItemLog> = BTreeMap::new();
         let mut folders: BTreeMap<FolderId, FolderLog> = BTreeMap::new();
@@ -289,7 +296,7 @@ impl State {
             let (Some(ops), Some(frame)) = (opened.ops.get(hash), graph.get(hash)) else {
                 continue;
             };
-            if !graph.counts(hash) {
+            if !takes(hash) {
                 continue;
             }
             let header = frame.header();
@@ -346,10 +353,137 @@ impl State {
         state
     }
 
+    /// 4.8: adds what only `noted` has, as items the user can tell apart by
+    /// their title: every item missing here, and for every value of an item
+    /// missing here one more copy of the item holding it.
+    pub(crate) fn with_copies_from(mut self, noted: Self) -> Self {
+        // Anybody who was a member can have written under the id a copy
+        // would get; that item keeps it.
+        let ids: BTreeSet<ItemId> = self
+            .items
+            .keys()
+            .chain(noted.items.keys())
+            .copied()
+            .collect();
+        for (id, item) in noted.items {
+            let copies = match self.items.get(&id) {
+                None => vec![(id, item)],
+                Some(known) => {
+                    let free = (0..).map(|n| copy_id(id, n)).filter(|id| !ids.contains(id));
+                    free.zip(copies_of(known, &item)).collect()
+                }
+            };
+            for (id, mut copy) in copies {
+                mark(&mut copy);
+                if let Some(folder) = FolderId::from_hex(copy.text(FOLDER))
+                    && let Some(name) = noted.folders.get(&folder)
+                {
+                    self.folders.entry(folder).or_insert_with(|| name.clone());
+                }
+                self.items.insert(id, copy);
+            }
+        }
+        self
+    }
+
     /// The item's folder, or `None` (Unfiled) when it has none or it was deleted.
     pub fn folder_of(&self, item: &Item) -> Option<FolderId> {
         FolderId::from_hex(item.text(FOLDER)).filter(|id| self.folders.contains_key(id))
     }
+}
+
+/// What the title of an item ends with when an export adds it (4.8).
+pub const COPY_MARK: &str = "(recovered copy)";
+
+/// The value a field shows and the concurrent ones that differ from it.
+fn values(field: &Field) -> impl Iterator<Item = &Write> {
+    let rivals = field.rivals.iter().filter_map(|&i| field.writes.get(i));
+    field.writes.first().into_iter().chain(rivals)
+}
+
+fn blank(value: &Value) -> bool {
+    match value {
+        Value::Empty => true,
+        Value::Text(text) => text.is_empty(),
+        Value::Secret(secret) | Value::Note(secret) => secret.expose().is_empty(),
+        Value::UrlList(urls) => urls.is_empty(),
+        Value::SsoList(sso) => sso.is_empty(),
+        Value::Unknown { .. } => false,
+    }
+}
+
+/// Copies of `noted` holding every value that `known`, the same item, lacks.
+/// Losing an empty value loses nothing.
+fn copies_of(known: &Item, noted: &Item) -> Vec<Item> {
+    let lacking: BTreeMap<&str, Vec<&Write>> = (noted.fields.iter())
+        .map(|(name, field)| {
+            let has = |value: &Value| {
+                let known = known.fields.get(name);
+                known.is_some_and(|f| values(f).any(|w| w.value == *value))
+            };
+            let mut lacking: Vec<&Write> = Vec::new();
+            for write in values(field) {
+                let new = !has(&write.value) && lacking.iter().all(|w| w.value != write.value);
+                if new && !blank(&write.value) {
+                    lacking.push(write);
+                }
+            }
+            (name.as_str(), lacking)
+        })
+        .collect();
+    let count = lacking.values().map(Vec::len).max().unwrap_or(0);
+    (0..count)
+        .map(|n| {
+            let mut copy = noted.clone();
+            for (name, field) in &mut copy.fields {
+                if let Some(&write) = lacking.get(name.as_str()).and_then(|l| l.get(n)) {
+                    field.writes = vec![write.clone()];
+                }
+                field.writes.truncate(1);
+                field.rivals.clear();
+            }
+            copy.two_versions = false;
+            // Exports leave trashed items out.
+            copy.trashed = false;
+            copy
+        })
+        .collect()
+}
+
+/// The id of the `n`th extra copy of an item, the same at every export.
+pub(crate) fn copy_id(id: ItemId, n: usize) -> ItemId {
+    let mut hash = Sha256::new_with_prefix(b"voult/1/copy");
+    hash.update(id.0);
+    hash.update((n as u64).to_le_bytes());
+    let mut copy = [0; 16];
+    copy.copy_from_slice(&hash.finalize()[..16]);
+    ItemId(copy)
+}
+
+/// Ends the title with [`COPY_MARK`].
+fn mark(item: &mut Item) {
+    let title = match item.text(TITLE) {
+        "" => COPY_MARK.to_owned(),
+        title => format!("{title} {COPY_MARK}"),
+    };
+    // Some write of the item, to say who and when.
+    let any = item.fields.values().find_map(|f| f.writes.first()).cloned();
+    let Some(mut write) = any else {
+        return;
+    };
+    let field = item
+        .fields
+        .entry(TITLE.to_owned())
+        .or_insert_with(|| Field {
+            writes: Vec::new(),
+            rivals: Vec::new(),
+        });
+    if let Some(winner) = field.writes.first() {
+        write = winner.clone();
+        field.writes.remove(0);
+    }
+    write.value = Value::Text(title);
+    field.writes.insert(0, write);
 }
 
 #[cfg(test)]

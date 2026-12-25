@@ -5,14 +5,17 @@ mod bitwarden;
 mod csv;
 mod draft;
 mod onepassword;
+mod voult;
 
 #[cfg(test)]
 mod tests;
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::items::ItemType;
+use crate::items::{ItemType, SsoSignIn};
 use crate::ops::Secret;
+
+pub use voult::{Exported, ExportedItem, open_export, parse_export, seal_export};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +24,11 @@ pub enum Source {
     BitwardenJson,
     OnePasswordCsv,
     OnePasswordPux,
+    /// Voult's own plain CSV: Chrome's columns, then `type` and `folder`.
+    VoultCsv,
+    /// Voult's encrypted export. Read with [`parse_export`], which needs the
+    /// recovery file.
+    Voult,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +41,9 @@ pub struct Draft {
     pub urls: Vec<String>,
     pub notes: Secret,
     pub folder: Option<String>,
+    /// Only Voult's own export carries these two.
+    pub sso: Vec<SsoSignIn>,
+    pub favicon: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +91,13 @@ pub enum ImportError {
     Encrypted,
     #[error("That file is damaged.")]
     Damaged,
+    #[error("That is not a recovery file.")]
+    NotRecoveryFile,
+    #[error(
+        "That recovery file does not open this export. Choose the one that was current when \
+         the export was made."
+    )]
+    WrongRecoveryFile,
 }
 
 pub const MAX_FILE: usize = 64 * 1024 * 1024;
@@ -92,6 +110,9 @@ const MAX_VALUES: usize = 4_000_000;
 /// Works out the source from the content, never the file name.
 pub fn detect(bytes: &[u8]) -> Result<Source, ImportError> {
     check_size(bytes)?;
+    if bytes.starts_with(voult::MAGIC) {
+        return Ok(Source::Voult);
+    }
     if bytes.starts_with(b"PK\x03\x04") {
         return onepassword::detect_pux(bytes);
     }
@@ -110,6 +131,8 @@ pub fn parse(source: Source, bytes: &[u8]) -> Result<Parsed, ImportError> {
         Source::OnePasswordCsv => csv::parse_onepassword(strip_bom(bytes)),
         Source::BitwardenJson => bitwarden::parse(strip_bom(bytes)),
         Source::OnePasswordPux => onepassword::parse_pux(bytes),
+        Source::VoultCsv => csv::parse_voult(strip_bom(bytes)),
+        Source::Voult => Err(ImportError::Unrecognised),
     }
 }
 

@@ -10,6 +10,7 @@ use voult_proto::{Code, Error};
 use zeroize::Zeroizing;
 
 use crate::daemon;
+use crate::settings::files::{just_asked, pick_file};
 use crate::theme::{self, color};
 use crate::ui::{self, SecretEvent, SecretField, keys::Back};
 
@@ -32,8 +33,10 @@ pub struct UnlockForm {
     file: Option<Zeroizing<Vec<u8>>>,
     choose: FocusHandle,
     busy: bool,
-    /// A file chooser is open.
-    choosing: bool,
+    /// Waiting for the file chooser; replaced or dropped, its answer is moot.
+    chooser: Option<Task<()>>,
+    /// Reading a chosen file and asking the daemon whether it opens the vault.
+    checking: Option<Task<()>>,
     error: Option<SharedString>,
     _subs: Vec<Subscription>,
 }
@@ -75,7 +78,8 @@ impl UnlockForm {
             file: None,
             choose: cx.focus_handle(),
             busy: false,
-            choosing: false,
+            chooser: None,
+            checking: None,
             error: None,
             _subs: subs,
         }
@@ -126,6 +130,8 @@ impl UnlockForm {
 
     fn show(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        // Leaving the step abandons what it was waiting for.
+        (self.chooser, self.checking) = (None, None);
         match stage {
             Stage::Password => self.password.focus_handle(cx).focus(window, cx),
             Stage::ChooseFile => self.choose.focus(window, cx),
@@ -154,37 +160,27 @@ impl UnlockForm {
     }
 
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.choosing, true) {
+        // Pressing again opens a new chooser: the last may never answer.
+        if just_asked() {
             return;
         }
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open recovery file".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = paths.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.choosing = false;
-                match chosen {
-                    Ok(Ok(Some(paths))) => this.load(paths, window, cx),
-                    Ok(Err(e)) => {
-                        crate::LOG
-                            .warn(format_args!("file chooser: {e:#}"), logger::Metadata::new());
-                        this.error = Some(
-                            "The file chooser did not open. Drop the file here instead.".into(),
-                        );
-                        cx.notify();
-                    }
-                    _ => {}
+        let path = pick_file("Open recovery file", cx);
+        self.chooser = Some(cx.spawn_in(window, async move |this, cx| {
+            let chosen = path.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(path)) => this.load(vec![path], window, cx),
+                Ok(None) => {}
+                Err(_) => {
+                    this.error =
+                        Some("The file chooser did not open. Drop the file here instead.".into());
+                    cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
     }
 
-    /// Reads a chosen or dropped file off the UI thread.
+    /// Reads a chosen or dropped file and asks whether it opens this computer,
+    /// before asking for a new password.
     fn load(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = paths.into_iter().next() else {
             return;
@@ -192,26 +188,40 @@ impl UnlockForm {
         if self.busy {
             return;
         }
+        // Without this a file dropped on the password step would keep the old
+        // one in place while the new one is checked.
+        self.show(Stage::ChooseFile, window, cx);
         let read = cx.background_spawn(async move {
             if std::fs::metadata(&path).ok()?.len() > MAX_FILE {
                 return None;
             }
             std::fs::read(&path).ok().map(Zeroizing::new)
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let file = read.await;
-            let _ = this.update_in(cx, |this, window, cx| match file {
-                Some(file) => {
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
+            let checked = async {
+                let unreadable = || Error {
+                    code: Code::RecoveryFile,
+                    message: "That file could not be read as a recovery file.".into(),
+                };
+                let file = read.await.ok_or_else(unreadable)?;
+                let asked = this.update(cx, |_, cx| {
+                    let file = voult_proto::Bytes::new(file.to_vec());
+                    daemon::request(cx, Request::CheckRecoveryFile { file })
+                });
+                asked.map_err(|_| unreadable())?.await.map(|_| file)
+            }
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| match checked {
+                Ok(file) => {
                     this.show(Stage::NewPassword, window, cx);
                     this.file = Some(file);
                 }
-                None => {
-                    this.show(Stage::ChooseFile, window, cx);
-                    this.error = Some("That file could not be read as a recovery file.".into());
+                Err(e) => {
+                    this.checking = None;
+                    this.fail(e, cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,7 +309,8 @@ impl Render for UnlockForm {
                     ui::button("unlock", if busy { "Unlocking…" } else { "Unlock" })
                         .primary()
                         .full()
-                        .disabled(busy || self.password.read(cx).is_empty())
+                        .disabled(self.password.read(cx).is_empty())
+                        .busy(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.unlock(cx))),
                 )
                 .child(
@@ -314,11 +325,9 @@ impl Render for UnlockForm {
                 ),
             Stage::ChooseFile => column
                 .child(
-                    ui::text(
-                        "Choose the file you saved when you set up Voult, or drop it on this window.",
-                    )
-                    .text_center()
-                    .text_color(color(theme::MUTED)),
+                    ui::text("Choose your newest recovery file, or drop it on this window.")
+                        .text_center()
+                        .text_color(color(theme::MUTED)),
                 )
                 .children(error)
                 .child(
@@ -326,9 +335,7 @@ impl Render for UnlockForm {
                         .primary()
                         .full()
                         .focus(&self.choose)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.choose_file(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
                 )
                 .child(div().flex().justify_center().child(back)),
             Stage::NewPassword => column
@@ -336,11 +343,19 @@ impl Render for UnlockForm {
                 .child(self.again.clone())
                 .children(error)
                 .child(
-                    ui::button("reset", if busy { "Changing…" } else { "Change password" })
-                        .primary()
-                        .full()
-                        .disabled(busy || self.new.read(cx).is_empty())
-                        .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    ui::button(
+                        "reset",
+                        if busy {
+                            "Changing…"
+                        } else {
+                            "Change password"
+                        },
+                    )
+                    .primary()
+                    .full()
+                    .disabled(self.new.read(cx).is_empty())
+                    .busy(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                 )
                 .child(div().flex().justify_center().child(back)),
         };

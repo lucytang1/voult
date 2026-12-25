@@ -9,11 +9,12 @@ description = "The Voult daemon: the only process that holds the vault"
 voult-core = { path = "../voult-core" }
 voult-proto = { path = "../voult-proto" }
 voult-store = { path = "../voult-store" }
+voult-sync = { path = "../voult-sync" }
 logger = { path = "../logger" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zbus = { version = "6", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal", "process"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 futures-util = "0.3"

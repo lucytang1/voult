@@ -1,6 +1,9 @@
 //! Rows, tiles, empty states, notices, times and the clipboard.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
@@ -26,10 +29,20 @@ pub fn menu_button(id: impl Into<ElementId>, name: &'static str) -> gpui_compone
         .tooltip(name)
 }
 
+/// Text from elsewhere as it may be put on screen: see [`voult_proto::shown`].
+pub fn shown(text: impl Into<SharedString>) -> SharedString {
+    let text = text.into();
+    match voult_proto::shown(&text) {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(clean) => clean.into(),
+    }
+}
+
 /// A computer's or browser's name, fit to stand inside a sentence: they come
 /// from elsewhere, and a long one would push the buttons out of a small window.
 pub fn short_name(name: &str) -> String {
     const MOST: usize = 40;
+    let name = voult_proto::shown(name);
     let clean = name.chars().map(|c| if c.is_control() { ' ' } else { c });
     let mut short: String = clean.clone().take(MOST).collect();
     if clean.count() > MOST {
@@ -39,26 +52,63 @@ pub fn short_name(name: &str) -> String {
 }
 
 /// The one large title of a screen.
-pub fn heading(text: impl Into<SharedString>) -> Div {
-    div()
+#[track_caller]
+pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
+    text(title)
         .text_size(theme::TITLE)
         .font_weight(FontWeight::SEMIBOLD)
         .truncate()
-        .child(text.into())
 }
 
-/// An element id for static text: two call sites may show the same words
-/// beside each other, and duplicate ids panic once a screen reader is on.
+thread_local! {
+    /// How often each static text has been built in this frame.
+    static SEEN: RefCell<HashMap<(String, u64), u32>> = RefCell::default();
+}
+
+/// Called by `frame`, before the window's content is built.
+pub(super) fn new_frame() {
+    SEEN.with_borrow_mut(HashMap::clear);
+}
+
+/// An element id for static text. Two siblings may show the same words from the
+/// same line of code (two items with one title, say), and duplicate ids panic
+/// once a screen reader is on: the repeats are numbered.
 fn text_id(at: &std::panic::Location, text: &str) -> ElementId {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
-    ElementId::NamedInteger(at.to_string().into(), hasher.finish())
+    let (at, hash) = (at.to_string(), hasher.finish());
+    let nth = SEEN.with_borrow_mut(|seen| {
+        let n = seen.entry((at.clone(), hash)).or_insert(0);
+        *n += 1;
+        *n - 1
+    });
+    ElementId::NamedInteger(format!("{at}#{nth}").into(), hash)
+}
+
+/// Six digits to compare between two computers: "482 913" on screen, one digit
+/// at a time for screen readers.
+pub fn number(number: &str) -> Stateful<Div> {
+    let (a, b) = number.split_at(number.len() / 2);
+    let spelled = |half: &str| {
+        let digits: Vec<String> = half.chars().map(String::from).collect();
+        digits.join(" ")
+    };
+    div()
+        .id("number")
+        .role(Role::Label)
+        .aria_value(format!("{}, {}", spelled(a), spelled(b)))
+        .py_3()
+        .text_center()
+        .text_size(px(40.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+        .child(format!("{a} {b}"))
 }
 
 /// An inline error, under the control it is about.
 #[track_caller]
 pub fn error_line(text: impl Into<SharedString>) -> impl IntoElement {
-    let text = text.into();
+    let text = shown(text);
     let id = text_id(std::panic::Location::caller(), &text);
     div()
         .id(id)
@@ -79,7 +129,7 @@ pub fn error_line(text: impl Into<SharedString>) -> impl IntoElement {
 /// them.
 #[track_caller]
 pub fn text(text: impl Into<SharedString>) -> Stateful<Div> {
-    let text = text.into();
+    let text = shown(text);
     div()
         .id(text_id(std::panic::Location::caller(), &text))
         .role(Role::Label)
@@ -109,7 +159,7 @@ pub fn empty(title: impl Into<SharedString>, body: impl Into<SharedString>) -> D
 
 /// A bar across the window for something to be told once. Add buttons with `.child`.
 pub fn notice(text: impl Into<SharedString>) -> Div {
-    let text = text.into();
+    let text = shown(text);
     div()
         .flex()
         .flex_none()
@@ -140,7 +190,7 @@ pub fn nav_row(
     count: Option<usize>,
     selected: bool,
 ) -> Stateful<Div> {
-    let label = label.into();
+    let label = shown(label);
     let name = match count {
         Some(n) => format!("{label}, {n}").into(),
         None => label.clone(),
@@ -214,7 +264,7 @@ pub fn item_row(
     subtitle: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
-    let (title, subtitle) = (title.into(), subtitle.into());
+    let (title, subtitle) = (shown(title), shown(subtitle));
     let quiet = color(if selected { theme::TEXT } else { theme::MUTED });
     div()
         .id(id)
@@ -263,6 +313,11 @@ pub fn item_row(
 /// Puts a secret on the clipboard and tells the daemon, which clears it later.
 pub fn copy_secret(cx: &mut App, secret: Text) {
     cx.write_to_clipboard(ClipboardItem::new_string(secret.expose().to_string()));
+    clear_later(cx, secret);
+}
+
+/// For a secret that is on the clipboard already, as after Ctrl+C in the notes.
+pub fn clear_later(cx: &mut App, secret: Text) {
     let told = daemon::request(cx, Request::Copied { text: secret });
     let settings = daemon::request(cx, Request::Settings);
     cx.spawn(async move |cx| {
@@ -317,6 +372,19 @@ fn day<Z: chrono::TimeZone<Offset: std::fmt::Display>>(ms: u64, zone: &Z) -> Str
 mod tests {
     // Not `super::*`: `gpui::*` brings in a `test` macro that shadows the built-in one.
     use super::day;
+
+    #[test]
+    fn repeated_text_gets_its_own_id() {
+        let at = std::panic::Location::caller();
+        super::new_frame();
+        let (one, two) = (super::text_id(at, "same"), super::text_id(at, "same"));
+        assert_ne!(one, two);
+        assert_ne!(one, super::text_id(at, "other"));
+        // The next frame names them as before, so screen readers see no change.
+        super::new_frame();
+        assert_eq!(super::text_id(at, "same"), one);
+        assert_eq!(super::text_id(at, "same"), two);
+    }
 
     #[test]
     fn dates() {

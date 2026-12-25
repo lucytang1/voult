@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# Nothing under any home directory is ever touched.
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    cat <<'TEXT'
+voult: your vaults were NOT deleted. They stay in ~/.local/share/voult of each
+account (or under XDG_DATA_HOME), and so do recovery files and anything in Drive
+or Dropbox. Delete them yourself if you no longer want them.
+TEXT
+fi
+exit 0

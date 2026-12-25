@@ -4,11 +4,7 @@ use super::*;
 use crate::crypto::{DeviceKeys, Key};
 
 fn signer() -> DeviceKeys {
-    DeviceKeys {
-        sign: [1; 32],
-        kem: [2; 32],
-        net: [3; 32],
-    }
+    DeviceKeys::from_bytes([1; 32], [2; 32], [3; 32])
 }
 
 fn epoch() -> EpochKey {

@@ -99,12 +99,13 @@ fn finish(done: bool, window: &mut Window, cx: &mut App) {
 
 impl Render for SmallWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = ui::frame(window, cx);
         let body = match &self.content {
             Content::Waiting => None,
             Content::Unlock(form) => Some(form.clone().into_any_element()),
             Content::Prompt(prompt) => Some(prompt.clone().into_any_element()),
         };
-        ui::frame(window, cx)
+        frame
             .key_context("Dialog")
             .on_action(|_: &Back, window, cx| finish(false, window, cx))
             .child(ui::title_bar().close_only().child(div().flex_1()))

@@ -5,7 +5,9 @@ use chacha20poly1305::{AeadInOut, KeyInit, XChaCha20Poly1305, XNonce, aead::Tag}
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
-use serde::{Deserialize, Serialize};
+use serde::de::{SeqAccess, Visitor};
+use serde::ser::SerializeTuple;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
@@ -28,8 +30,117 @@ pub enum CryptoError {
 /// without it, so its failure is a panic rather than an error.
 pub fn random<const N: usize>() -> [u8; N] {
     let mut out = [0; N];
-    getrandom::fill(&mut out).expect("the operating system random generator failed");
+    fill_random(&mut out);
     out
+}
+
+fn fill_random(out: &mut [u8]) {
+    // A test that wants to replay a failure seeds its own thread.
+    #[cfg(any(test, feature = "testkit"))]
+    if crate::testkit::fill_seeded(out) {
+        return;
+    }
+    getrandom::fill(out).expect("the operating system random generator failed");
+}
+
+/// [`fill_random`] as HPKE wants it, so that sealing replays in tests too.
+struct Random;
+
+impl hpke::rand_core::TryRng for Random {
+    type Error = std::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(u32::from_le_bytes(random()))
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(u64::from_le_bytes(random()))
+    }
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Self::Error> {
+        fill_random(out);
+        Ok(())
+    }
+}
+
+impl hpke::rand_core::TryCryptoRng for Random {}
+
+// -- secret bytes -----------------------------------------------------------
+
+/// Secret bytes in their own heap allocation: filled there, never passed by
+/// value, wiped on drop. Moving a key type built from this moves a pointer, so
+/// no copy stays behind in a stack frame or a half-used structure.
+pub(crate) struct Bytes<const N: usize>(Box<[u8; N]>);
+
+impl<const N: usize> Bytes<N> {
+    fn filled(fill: impl FnOnce(&mut [u8; N])) -> Self {
+        let mut bytes = Self(Box::new([0; N]));
+        fill(&mut bytes.0);
+        bytes
+    }
+    fn copy_of(source: &[u8; N]) -> Self {
+        Self::filled(|out| out.copy_from_slice(source))
+    }
+    fn random() -> Self {
+        Self::filled(|out| fill_random(out))
+    }
+}
+
+impl<const N: usize> std::ops::Deref for Bytes<N> {
+    type Target = [u8; N];
+    fn deref(&self) -> &[u8; N] {
+        &self.0
+    }
+}
+
+impl<const N: usize> Clone for Bytes<N> {
+    fn clone(&self) -> Self {
+        Self::copy_of(self)
+    }
+}
+
+impl<const N: usize> Zeroize for Bytes<N> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<const N: usize> Drop for Bytes<N> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl<const N: usize> ZeroizeOnDrop for Bytes<N> {}
+
+/// Written as `[u8; N]` is, and read straight into the allocation.
+impl<const N: usize> Serialize for Bytes<N> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(N)?;
+        for byte in self.0.iter() {
+            tuple.serialize_element(byte)?;
+        }
+        tuple.end()
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fill<const N: usize>;
+        impl<'de, const N: usize> Visitor<'de> for Fill<N> {
+            type Value = Bytes<N>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{N} bytes")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Bytes<N>, A::Error> {
+                let mut bytes = Bytes::filled(|_| {});
+                for (at, byte) in bytes.0.iter_mut().enumerate() {
+                    *byte = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(at, &self))?;
+                }
+                Ok(bytes)
+            }
+        }
+        deserializer.deserialize_tuple(N, Fill)
+    }
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -41,31 +152,37 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 }
 
 /// HKDF-SHA256 without salt, 32 bytes out.
-fn hkdf32(ikm: &[u8], info: &str) -> [u8; 32] {
-    let mut out = [0; 32];
-    Hkdf::<Sha256>::new(None, ikm)
-        .expand(info.as_bytes(), &mut out)
-        .expect("32 bytes is a valid HKDF-SHA256 output length");
-    out
+fn hkdf32(ikm: &[u8], info: &str) -> Bytes<32> {
+    Bytes::filled(|out| {
+        Hkdf::<Sha256>::new(None, ikm)
+            .expand(info.as_bytes(), out)
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+    })
 }
 
 /// 32 secret bytes, wiped on drop. Has no `Debug` that shows them.
 #[derive(Clone, Zeroize, ZeroizeOnDrop, Serialize, Deserialize)]
-pub struct Key(pub(crate) [u8; 32]);
+pub struct Key(pub(crate) Bytes<32>);
 
 impl Key {
     pub fn random() -> Self {
-        Self(random())
+        Self(Bytes::random())
     }
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(mut bytes: [u8; 32]) -> Self {
+        let key = Self(Bytes::copy_of(&bytes));
+        bytes.zeroize();
+        key
+    }
+    /// A copy of 32 bytes held elsewhere, made without a stop on the stack.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        bytes.try_into().ok().map(|b| Self(Bytes::copy_of(b)))
     }
     pub fn expose(&self) -> &[u8; 32] {
         &self.0
     }
     /// HKDF-SHA256 with info `voult/1/<label>`.
     pub fn derive(&self, label: &str) -> Key {
-        Key(hkdf32(&self.0, &format!("voult/1/{label}")))
+        Key(hkdf32(&*self.0, &format!("voult/1/{label}")))
     }
 }
 
@@ -92,7 +209,7 @@ pub(crate) fn seal_with_nonce(
     let mut out = Vec::with_capacity(plain.len() + SEAL_OVERHEAD);
     out.extend_from_slice(nonce);
     out.extend_from_slice(plain);
-    let tag = XChaCha20Poly1305::new(&key.0.into())
+    let tag = XChaCha20Poly1305::new((&*key.0).into())
         .encrypt_inout_detached(&XNonce::from(*nonce), aad, (&mut out[NONCE_LEN..]).into())
         .expect("plaintext is far below the XChaCha20 length limit");
     out.extend_from_slice(&tag);
@@ -107,7 +224,7 @@ pub fn open(key: &Key, aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, 
         .split_last_chunk::<TAG_LEN>()
         .ok_or(CryptoError::Open)?;
     let mut plain = Zeroizing::new(cipher.to_vec());
-    XChaCha20Poly1305::new(&key.0.into())
+    XChaCha20Poly1305::new((&*key.0).into())
         .decrypt_inout_detached(
             &XNonce::from(*nonce),
             aad,
@@ -154,7 +271,8 @@ impl KdfParams {
         lanes: 1,
     };
 
-    fn accepted(self) -> bool {
+    /// Whether a reader may use these settings.
+    pub fn accepted(self) -> bool {
         #[cfg(any(test, feature = "testkit"))]
         if self == Self::TEST {
             return true;
@@ -195,7 +313,7 @@ impl PasswordRecord {
     /// Constant-time comparison of the derived key.
     pub fn matches(&self, password: &str) -> Result<bool, CryptoError> {
         let key = password_key(password, &self.salt, self.params)?;
-        Ok(key.0.ct_eq(&self.password_key.0).into())
+        Ok(key.0.ct_eq(&*self.password_key.0).into())
     }
 }
 
@@ -225,17 +343,17 @@ pub fn password_key(
         .map_err(|_| CryptoError::WeakKdf)?;
     blocks.resize(count, Block::default());
 
-    let mut out = Zeroizing::new([0; 32]);
+    let mut out = Bytes::filled(|_| {});
     let result = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params)
         .hash_password_into_with_memory(
             normalized.as_bytes(),
             salt,
-            out.as_mut_slice(),
+            out.0.as_mut_slice(),
             blocks.as_mut_slice(),
         );
     blocks.iter_mut().for_each(Zeroize::zeroize);
     result.map_err(|_| CryptoError::WeakKdf)?;
-    Ok(Key(*out).derive("password-slot"))
+    Ok(Key(out).derive("password-slot"))
 }
 
 // -- sealing to a public key ------------------------------------------------
@@ -254,12 +372,13 @@ pub fn hpke_seal(
 ) -> Result<Vec<u8>, CryptoError> {
     let public =
         <HpkeKem as Kem>::PublicKey::from_bytes(to_kem).map_err(|_| CryptoError::Signature)?;
-    let (enc, cipher) = hpke::single_shot_seal::<HpkeAead, HpkeKdf, HpkeKem>(
+    let (enc, cipher) = hpke::single_shot_seal_with_rng::<HpkeAead, HpkeKdf, HpkeKem>(
         &OpModeS::Base,
         &public,
         info.as_bytes(),
         plain,
         aad,
+        &mut Random,
     )
     .map_err(|_| CryptoError::Signature)?;
     let mut out = enc.to_bytes().to_vec();
@@ -368,18 +487,31 @@ pub fn verify(
 /// Three independent random keys. `net` is separable: it stays in memory while locked.
 #[derive(Clone, Zeroize, ZeroizeOnDrop, Serialize, Deserialize)]
 pub struct DeviceKeys {
-    pub(crate) sign: [u8; 32],
-    pub(crate) kem: [u8; 32],
-    pub(crate) net: [u8; 32],
+    pub(crate) sign: Bytes<32>,
+    pub(crate) kem: Bytes<32>,
+    pub(crate) net: Bytes<32>,
 }
 
 impl DeviceKeys {
     pub fn generate() -> Self {
         Self {
-            sign: random(),
-            kem: random(),
-            net: random(),
+            sign: Bytes::random(),
+            kem: Bytes::random(),
+            net: Bytes::random(),
         }
+    }
+    /// Fixed keys for simulated computers.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn from_bytes(sign: [u8; 32], kem: [u8; 32], net: [u8; 32]) -> Self {
+        Self {
+            sign: Bytes::copy_of(&sign),
+            kem: Bytes::copy_of(&kem),
+            net: Bytes::copy_of(&net),
+        }
+    }
+    /// Where the private keys lie, so that their pages can be locked.
+    pub fn expose(&self) -> [&[u8; 32]; 3] {
+        [&self.sign, &self.kem, &self.net]
     }
     pub fn pubs(&self) -> DevicePubs {
         DevicePubs {
@@ -389,35 +521,37 @@ impl DeviceKeys {
         }
     }
     pub fn net_secret(&self) -> Key {
-        Key(self.net)
+        Key(self.net.clone())
     }
 }
 
 /// The 160 random bits in the recovery file.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
-pub struct RecoverySecret(pub(crate) [u8; 20]);
+pub struct RecoverySecret(pub(crate) Bytes<20>);
 
 /// Keypairs derived from the recovery secret.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKeys {
-    pub(crate) sign: [u8; 32],
-    pub(crate) kem: [u8; 32],
+    pub(crate) sign: Bytes<32>,
+    pub(crate) kem: Bytes<32>,
 }
 
 impl RecoverySecret {
     pub fn generate() -> Self {
-        Self(random())
+        Self(Bytes::random())
     }
-    pub fn from_bytes(bytes: [u8; 20]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(mut bytes: [u8; 20]) -> Self {
+        let secret = Self(Bytes::copy_of(&bytes));
+        bytes.zeroize();
+        secret
     }
     pub fn expose(&self) -> &[u8; 20] {
         &self.0
     }
     pub fn keys(&self) -> RecoveryKeys {
         RecoveryKeys {
-            sign: hkdf32(&self.0, "voult/1/recovery-sign"),
-            kem: hkdf32(&self.0, "voult/1/recovery-kem"),
+            sign: hkdf32(&*self.0, "voult/1/recovery-sign"),
+            kem: hkdf32(&*self.0, "voult/1/recovery-kem"),
         }
     }
 }
@@ -482,7 +616,7 @@ impl EpochKey {
         Self(Key::random())
     }
     pub fn id(&self) -> EpochId {
-        EpochId(sha256(&[b"voult/1/epoch", &self.0.0]))
+        EpochId(sha256(&[b"voult/1/epoch", self.0.expose()]))
     }
     /// The key data frames are encrypted with.
     pub fn data_key(&self) -> Key {
@@ -519,7 +653,7 @@ impl SealedEpochKey {
             kem_pub,
             EPOCH_SEAL_INFO,
             &Self::aad(epoch, recipient),
-            &key.0.0,
+            &*key.0.0,
         )?;
         Ok(Self {
             epoch,
@@ -534,8 +668,7 @@ impl SealedEpochKey {
             &Self::aad(self.epoch, self.recipient),
             &self.sealed,
         )?;
-        let bytes: [u8; 32] = plain.as_slice().try_into().map_err(|_| CryptoError::Open)?;
-        let key = EpochKey(Key(bytes));
+        let key = EpochKey(Key::from_slice(&plain).ok_or(CryptoError::Open)?);
         // Without this a signer could hand different keys to different computers
         // under one epoch id.
         if key.id() != self.epoch {

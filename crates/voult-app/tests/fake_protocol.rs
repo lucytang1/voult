@@ -3,9 +3,10 @@
 //! and every reply decoded with them. No window is opened.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use voult_core::generator::Options;
 use voult_proto::app::*;
@@ -42,17 +43,18 @@ impl Client {
     }
 }
 
-#[test]
-fn every_reply_decodes() {
-    let runtime = std::env::temp_dir().join(format!("voult-fake-{}", std::process::id()));
+const SCRIPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scripts/test-desktop/fake_voultd.py"
+);
+
+/// Starts a fake in a directory of its own and greets it as the app does.
+fn start(tag: &str, args: &[&str]) -> (Fake, Client) {
+    let runtime = std::env::temp_dir().join(format!("voult-fake-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&runtime).unwrap();
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../scripts/test-desktop/fake_voultd.py"
-    );
     let mut child = Command::new("python3")
-        .args(["-B", script, "--state", "locked", "--join-prompt"])
-        .args(["--browser-prompt", "--sync", "synced"])
+        .args(["-B", SCRIPT])
+        .args(args)
         .env("XDG_RUNTIME_DIR", &runtime)
         .stdout(Stdio::piped())
         .spawn()
@@ -61,7 +63,7 @@ fn every_reply_decodes() {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let _fake = Fake(child, runtime.clone());
+    let fake = Fake(child, runtime.clone());
 
     let mut stream = UnixStream::connect(runtime.join("voult/daemon.sock")).unwrap();
     let hello = Hello {
@@ -70,8 +72,54 @@ fn every_reply_decodes() {
     };
     write(&mut stream, &hello).unwrap();
     read::<HelloReply>(&mut stream, MAX_APP).unwrap().unwrap();
-    let mut c = Client(stream, 0);
-    let password = || Text::new("correct horse battery");
+    (fake, Client(stream, 0))
+}
+
+impl Fake {
+    fn control(&self, command: &str) {
+        let mut stream = UnixStream::connect(self.1.join("voult/fake.sock")).unwrap();
+        writeln!(stream, "{command}").unwrap();
+        BufReader::new(stream)
+            .read_line(&mut String::new())
+            .unwrap();
+    }
+}
+
+fn password() -> Text {
+    Text::new("correct horse battery")
+}
+
+fn status(c: &mut Client) -> Status {
+    match c.ok(Request::Status) {
+        Reply::Status(status) => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Waits for the fake to get there by itself.
+fn until(c: &mut Client, reached: impl Fn(&Status) -> bool) {
+    for _ in 0..100 {
+        if reached(&status(c)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never reached: {:?}", status(c));
+}
+
+#[test]
+fn every_reply_decodes() {
+    let (fake, mut c) = start(
+        "main",
+        &[
+            "--state",
+            "locked",
+            "--join-prompt",
+            "--browser-prompt",
+            "--sync",
+            "synced",
+        ],
+    );
 
     c.ok(Request::Subscribe);
     assert_eq!(c.ask(Request::List).unwrap_err().code, Code::Locked);
@@ -145,7 +193,12 @@ fn every_reply_decodes() {
         name: "Old".into(),
     });
     c.ok(Request::RemoveDevice { device });
+    c.ok(Request::MoveItems {
+        items: vec![github],
+        folder: None,
+    });
     c.ok(Request::AllowNearby { on: true });
+    assert!(status(&mut c).sync.joinable_until_ms.is_some());
     c.ok(Request::AnswerJoin {
         session: "s1".into(),
         allow: true,
@@ -168,34 +221,75 @@ fn every_reply_decodes() {
         }),
         Reply::OpenUrl(_)
     ));
+    assert_eq!(status(&mut c).sync.signing_in, Some(SigningIn::Browser));
+    c.ok(Request::CancelSignIn);
+    assert_eq!(status(&mut c).sync.signing_in, None);
+    fake.control(r#"{"cmd": "sign_in", "mode": "code"}"#);
+    c.ok(Request::ConnectMailbox {
+        provider: Provider::Dropbox,
+    });
+    assert_eq!(status(&mut c).sync.signing_in, Some(SigningIn::Code));
     c.ok(Request::MailboxCode { code: password() });
     c.ok(Request::SyncNow);
     c.ok(Request::DisconnectMailbox);
+    fake.control(r#"{"cmd": "recovery_lost"}"#);
+    let lost = status(&mut c);
+    assert!(lost.recovery_file_lost && lost.recovery_made_ms.is_none());
     let Reply::RecoveryFile { file, .. } = c.ok(Request::PrepareRecoveryFile { old: None }) else {
         panic!("no file")
     };
     c.ok(Request::CommitRecoveryFile);
+    let made = status(&mut c);
+    assert!(!made.recovery_file_lost && made.recovery_made_ms.is_some());
     c.ok(Request::CancelRecoveryFile);
+    let Reply::TakeBackChoices { members, removed } =
+        c.ok(Request::TakeBackChoices { password: None })
+    else {
+        panic!("no choices")
+    };
+    assert!(members.iter().chain(&removed).all(|d| !d.this));
+    fake.control(r#"{"cmd": "take_back_undone"}"#);
+    assert!(status(&mut c).take_back_undone);
+    c.ok(Request::DismissTakeBackUndone);
+    assert!(!status(&mut c).take_back_undone);
     c.ok(Request::TakeBackControl {
         file: file.clone(),
         keep: Vec::new(),
+        history: Vec::new(),
         password: password(),
     });
     assert!(matches!(
         c.ok(Request::PreviewImport {
-            path: script.into()
+            path: SCRIPT.into(),
+            recovery: None,
         }),
         Reply::ImportPreview(_)
     ));
     c.ok(Request::CommitImport {
         include_duplicates: true,
     });
+    assert_eq!(
+        c.ask(Request::CommitImport {
+            include_duplicates: true
+        })
+        .unwrap_err()
+        .code,
+        Code::Invalid
+    );
     c.ok(Request::CancelImport);
-    let path = runtime.join("export").display().to_string();
-    c.ok(Request::Export {
-        path,
+    let export = Request::Export {
+        path: fake.1.join("export").display().to_string(),
         kind: ExportKind::Csv,
         password: password(),
+        overwrite: false,
+    };
+    c.ok(export.clone());
+    assert_eq!(c.ask(export.clone()).unwrap_err().code, Code::Exists);
+    c.ok(Request::Export {
+        path: fake.1.join("export").display().to_string(),
+        kind: ExportKind::Csv,
+        password: password(),
+        overwrite: true,
     });
     c.ok(Request::ChangePassword {
         current: password(),
@@ -208,27 +302,63 @@ fn every_reply_decodes() {
     c.ok(Request::Activity);
     c.ok(Request::Lock);
 
+    fake.control(r#"{"cmd": "remove"}"#);
+    assert_eq!(status(&mut c).state, VaultState::Removed);
+    assert_eq!(status(&mut c).notices, [Notice::RemovedHere]);
+    assert_eq!(c.ask(Request::List).unwrap_err().code, Code::NotMember);
+    c.ok(Request::StartOver);
+    assert_eq!(status(&mut c).state, VaultState::None);
+}
+
+#[test]
+fn a_new_computer_decodes() {
+    let (_fake, mut c) = start("new", &["--state", "none"]);
+    c.ok(Request::Subscribe);
     c.ok(Request::StartJoin {
         device_name: "D".into(),
         mailbox: false,
     });
-    assert!(
-        matches!(c.ok(Request::Status), Reply::Status(s) if s.joining == Some(Joining::Searching))
-    );
-    c.ok(Request::FinishJoin {
-        password: password(),
+    assert_eq!(status(&mut c).joining, Some(Joining::Searching));
+    until(&mut c, |s| {
+        matches!(
+            s.joining,
+            Some(Joining::Compare {
+                confirmed: false,
+                ..
+            })
+        )
     });
+    c.ok(Request::ConfirmJoin);
+    until(&mut c, |s| s.joining == Some(Joining::Password));
     c.ok(Request::CancelJoin);
-    c.ok(Request::PrepareVault {
+    assert_eq!(
+        c.ask(Request::FinishJoin {
+            password: password()
+        })
+        .unwrap_err()
+        .code,
+        Code::Invalid
+    );
+
+    assert_eq!(c.ask(Request::CommitSetup).unwrap_err().code, Code::Invalid);
+    let prepare = Request::PrepareVault {
         name: "N".into(),
         device_name: "D".into(),
         password: password(),
+    };
+    let Reply::RecoveryFile { file, .. } = c.ok(prepare.clone()) else {
+        panic!("no file")
+    };
+    c.ok(Request::CancelSetup);
+    c.ok(Request::ConnectMailbox {
+        provider: Provider::Drive,
     });
+    until(&mut c, |s| s.sync.mailbox == Some(Provider::Drive));
     c.ok(Request::PrepareRestore {
         file,
         device_name: "D".into(),
         password: password(),
     });
     c.ok(Request::CommitSetup);
-    c.ok(Request::CancelSetup);
+    assert_eq!(c.ask(prepare).unwrap_err().code, Code::VaultExists);
 }

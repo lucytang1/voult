@@ -129,6 +129,8 @@ pub enum Reply {
 pub enum State {
     NeedsApproval,
     NoVault,
+    /// Another computer removed this one.
+    Removed,
     Locked,
     Unlocked,
 }

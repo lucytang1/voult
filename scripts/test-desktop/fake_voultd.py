@@ -11,10 +11,16 @@ Tests drive it through a second socket, `voult/fake.sock`, one JSON object per
 line, answered with one line:
 
     {"cmd": "lock"} {"cmd": "unlock"} {"cmd": "join"} {"cmd": "join_gone"}
-    {"cmd": "browser"} {"cmd": "sync", "state": "waiting"}
+    {"cmd": "browser"} {"cmd": "sync", "state": "waiting"} {"cmd": "remove"}
+    {"cmd": "recovery_lost"}  (the recovery file stopped working)
+    {"cmd": "take_back_undone"}  (a "Take back control" stopped counting)
+    {"cmd": "sign_in", "mode": "ok"|"code"|"fail"|"hang"}  (what the next
+    `connect_mailbox` leads to; "code" is finished by `mailbox_code`)
+    {"cmd": "joining", "progress": {"step": "failed", "reason": "refused"}}
     ("join" takes a "device_name", "browser" a "name"; "join_expire" drops the
     request without saying so)
     {"cmd": "notice", "notice": "device_added", "device_name": "Laptop"}
+    {"cmd": "notice", "notice": "recovery_file_replaced", "device_name": "Desk", "at_ms": 0}
     {"cmd": "delay", "do": "unlock", "seconds": 2}
     {"cmd": "fail", "do": "list", "code": "storage", "message": "..."}
     {"cmd": "log"}    -> requests seen so far (names and safe arguments)
@@ -38,6 +44,8 @@ import time
 
 PASSWORD = "correct horse battery"
 RECOVERY_MARK = b"VOULT-RECOVERY-V2"
+# A replaced file that can only remove computers: it restores nothing.
+OLDER_MARK = b"VOULT-OLDER-FILE"
 DAY = 86_400_000
 
 
@@ -174,6 +182,25 @@ class Vault:
 
 # -- daemon --------------------------------------------------------------
 
+
+def safe_args(r):
+    """What a test may know of a request: names and arguments that are not secrets.
+    Shared with the proxy that records requests in front of the real daemon."""
+    do = r["do"]
+    safe = {k: v for k, v in r.items() if k in ("do", "item", "field", "allow", "version", "on")}
+    safe.update({k: r[k] for k in {
+        "rename_vault": ["name"], "rename_device": ["device", "name"], "remove_device": ["device"],
+        "start_join": ["device_name", "mailbox"], "prepare_vault": ["name", "device_name"],
+        "connect_mailbox": ["provider"], "set_settings": ["settings"], "remove_browser": ["browser"],
+        "move_items": ["items", "folder"], "export": ["kind", "overwrite"],
+        "commit_import": ["include_duplicates"], "take_back_control": ["keep", "history"],
+    }.get(do, []) if k in r})
+    if "fields" in r:
+        safe["fields"] = sorted(r["fields"])  # names only
+    if do == "copied":
+        safe["sha256"] = hashlib.sha256(r["text"].encode()).hexdigest()
+    return safe
+
 class Daemon:
     def __init__(self, args):
         self.lock = threading.RLock()
@@ -184,13 +211,23 @@ class Daemon:
         self.vault_id = hex_id("vault", 32)
         self.this_device = hex_id("this", 32)
         self.devices = {
-            self.this_device: {"name": "Laptop", "last": now_ms(), "nearby": False},
-            hex_id("desk", 32): {"name": "Desktop in the study", "last": now_ms() - 3 * DAY, "nearby": True},
+            self.this_device: {"name": "Laptop", "last": now_ms(), "nearby": False, "added": now_ms() - 30 * DAY},
+            hex_id("desk", 32): {"name": "Desktop in the study", "last": now_ms() - 3 * DAY, "nearby": True,
+                                 "added": now_ms() - 20 * DAY},
         }
-        self.sync = {"mailbox": None, "state": "not_backed_up", "last_ms": None, "nearby": 0}
+        # The recovery file is as old as the vault: every computer was a member later.
+        self.recovery_made, self.recovery_lost = now_ms() - 30 * DAY, False
+        self.sync = {"mailbox": None, "state": "not_backed_up", "last_ms": None, "nearby": 0,
+                     "signing_in": None, "joinable_until_ms": None}
+        self.sign_in, self.pending_provider, self.attempt = "ok", None, 0
         self.set_sync(args.sync)
-        self.join = self.browser = self.joining = self.setup = self.join_name = None
+        self.join = self.browser = self.joining = self.join_name = None
+        self.join_attempt = 0
+        # What was prepared and not committed, and the connection it belongs to.
+        self.prepared = {}
         self.notices = []
+        # Computers that were removed, and whether "Take back control" was undone.
+        self.removed, self.take_back_undone = {}, False
         self.settings = {"idle_minutes": 15, "sync_nearby": True, "clear_clipboard_seconds": 30}
         self.browsers = [{"id": "b1", "name": "Chrome", "approved_ms": now_ms() - 5 * DAY}]
         self.import_preview = None
@@ -205,7 +242,8 @@ class Daemon:
         if args.join_prompt:
             self.join = self.join_prompt()
         if args.browser_prompt:
-            self.browser = {"browser": "b2", "name": "Chromium"}
+            self.browser = {"browser": "b2", "name": "Chromium",
+                            "program": "/usr/lib/chromium/chromium"}
 
     def set_sync(self, name):
         states = {"synced": "drive", "syncing": "drive", "waiting": "drive", "sign_in_needed": "drive",
@@ -220,14 +258,23 @@ class Daemon:
     def status(self):
         unlocked = self.state == "unlocked"
         exists = self.state != "none"
+        notices = self.notices if unlocked else []
+        if self.state == "removed":
+            notices = [{"notice": "removed_here"}]
         return {
             "state": self.state,
             "vault_id": self.vault_id if exists else None,
             "vault_name": self.vault.name if unlocked else None,
             "this_device": self.this_device if exists else None,
+            "recovery_file_lost": self.recovery_lost,
+            "recovery_made_ms": None if self.recovery_lost or not exists else self.recovery_made,
             "sync": self.sync, "join": self.join, "joining": self.joining,
-            "browser": self.browser, "notices": self.notices,
+            "browser": self.browser, "notices": notices, "take_back_undone": self.take_back_undone,
         }
+
+    def device_list(self, devices):
+        return [{"id": k, "name": d["name"], "this": k == self.this_device, "added_ms": d["added"],
+                 "last_seen_ms": d["last"], "nearby": d["nearby"]} for k, d in devices.items()]
 
     # -- events
 
@@ -238,16 +285,39 @@ class Daemon:
         except OSError:
             self.clients.pop(client, None)
 
-    def emit(self, name, **with_):
+    def emit(self, name, /, **with_):
         with self.lock:
             for client, subscribed in list(self.clients.items()):
                 if subscribed:
                     self.send(client, {"event": {"event": name, **with_}})
 
+    def forget_prepared(self):
+        for kind in ("rotation", "import"):
+            self.prepared.pop(kind, None)
+        self.sync["joinable_until_ms"] = None
+
     def do_lock(self):
         if self.state == "unlocked":
             self.state = "locked"
+            self.forget_prepared()
             self.emit("locked")
+
+    def do_remove(self):
+        """Another computer removed this one."""
+        self.state = "removed"
+        self.forget_prepared()
+        self.attempt += 1
+        self.set_sync("not_backed_up")
+        self.sync["signing_in"] = None
+        self.emit("locked")
+        self.emit("notice", notice="removed_here")
+
+    def take_prepared(self, kind, client):
+        owner, value = self.prepared.get(kind, (None, None))
+        if owner is not client:
+            raise Refused("invalid", "There is nothing to finish.")
+        del self.prepared[kind]
+        return value
 
     def do_unlock(self):
         if self.state in ("locked", "none"):
@@ -273,20 +343,33 @@ class Daemon:
 
     # -- requests
 
-    OPEN = {"subscribe", "status", "activity", "quit", "lock", "unlock", "reset_password",
+    OPEN = {"check_recovery_file", "prompt_seen", "subscribe", "status", "activity", "quit", "lock", "unlock", "reset_password",
             "prepare_vault", "prepare_restore", "commit_setup", "cancel_setup",
-            "start_join", "cancel_join", "finish_join", "strength", "generate"}
+            "start_join", "confirm_join", "cancel_join", "finish_join", "strength", "generate",
+            "start_over", "dismiss_take_back_undone"}
+    # What a removed computer still answers.
+    REMOVED = {"subscribe", "status", "activity", "quit", "lock", "export", "start_over",
+               "strength", "generate", "take_back_choices", "take_back_control",
+               "dismiss_take_back_undone", "dismiss_notice"}
 
     def handle(self, client, r):
         """Returns the reply; events caused by the request are sent by the caller after it."""
         do = r["do"]
         after = []
-        safe = {k: v for k, v in r.items() if k in ("do", "item", "field", "allow", "version", "on")}
+        safe = safe_args(r)
         self.log.append(safe)
         if do in self.errors:
             raise Refused(*self.errors[do])
-        if do not in self.OPEN:
-            self.need_unlocked()
+        # A computer without a vault signs in first, to join or restore.
+        before = self.state == "none" and do in (
+            "connect_mailbox", "mailbox_code", "disconnect_mailbox", "cancel_sign_in")
+        if self.state == "removed":
+            if do not in self.REMOVED:
+                raise Refused("not_member", "This computer was removed from the vault.")
+        elif do not in self.OPEN and not before:
+            # Refusing a browser needs no open vault; allowing it does.
+            if not (do == "answer_browser" and not r["allow"]):
+                self.need_unlocked()
         v = self.vault
         if do == "subscribe":
             self.clients[client] = True
@@ -301,9 +384,20 @@ class Daemon:
             if self.state == "locked":
                 self.state = "unlocked"
                 after.append(("unlocked", {}))
+        elif do == "prompt_seen":
+            pass
+        elif do == "check_recovery_file":
+            self.check_recovery(r["file"])
+            if self.state == "none" and OLDER_MARK in bytes(r["file"]):
+                raise Refused("recovery_file", "That older recovery file can no longer restore this "
+                              "vault. Use your newest one; without it, export from a computer that "
+                              "still has the vault and start a new one.")
+            if self.state == "none" and not self.sync["mailbox"]:
+                raise Refused("sign_in", "Connect Drive or Dropbox first.")
         elif do == "lock":
             if self.state == "unlocked":
                 self.state = "locked"
+                self.forget_prepared()
                 after.append(("locked", {}))
         elif do == "change_password":
             self.check_password(r["current"])
@@ -313,24 +407,29 @@ class Daemon:
             self.password = r["new"]
             self.state = "unlocked"
             after.append(("unlocked", {}))
-        elif do == "prepare_vault":
-            self.setup = (r["name"], r["device_name"], r["password"])
-            return self.recovery_file(), after
-        elif do == "prepare_restore":
-            self.check_recovery(r["file"])
-            self.setup = ("Restored vault", r["device_name"], r["password"])
+        elif do in ("prepare_vault", "prepare_restore"):
+            if self.state != "none":
+                raise Refused("vault_exists", "This computer already has a vault.")
+            if do == "prepare_restore":
+                self.check_recovery(r["file"])
+                if not self.sync["mailbox"]:
+                    raise Refused("sign_in", "Connect the account your vault syncs with first.")
+                self.prepared["setup"] = (client, ("Restored vault", r["device_name"], r["password"]))
+            else:
+                self.prepared["setup"] = (client, (r["name"], r["device_name"], r["password"]))
+                return self.recovery_file(), after
         elif do == "commit_setup":
-            if not self.setup:
-                raise Refused("invalid", "There is nothing to finish.")
-            name, device, self.password = self.setup
-            self.setup = None
+            name, device, self.password = self.take_prepared("setup", client)
             self.vault = Vault(0)
             self.vault.name = name
-            self.devices = {self.this_device: {"name": device, "last": now_ms(), "nearby": False}}
+            self.recovery_made, self.recovery_lost = now_ms(), False
+            self.devices = {self.this_device: {"name": device, "last": now_ms(), "nearby": False,
+                                               "added": self.recovery_made}}
             self.state = "unlocked"
             after.append(("unlocked", {}))
         elif do == "cancel_setup":
-            self.setup = None
+            if self.prepared.get("setup", (None,))[0] is client:
+                del self.prepared["setup"]
         elif do == "list":
             return reply("list", v.list()), after
         elif do == "item":
@@ -350,6 +449,8 @@ class Daemon:
                     value = [] if field in ("urls", "sso") else None if field == "folder" else ""
                 else:
                     (_, value), = value.items()
+                if field == "urls":  # as the daemon, which takes a bare host as https
+                    value = [u if "://" in u else "https://" + u for u in value]
                 if field == "type":
                     item["kind"] = value
                 else:
@@ -375,6 +476,18 @@ class Daemon:
             source["trashed"] = True
             into["duplicate_of"] = source["duplicate_of"] = None
             after.append(("vault_changed", {}))
+        elif do == "move_items":
+            if r["folder"] is not None and r["folder"] not in [f["id"] for f in v.folders]:
+                raise Refused("not_found", "That folder no longer exists.")
+            moved = [v.item(i) for i in r["items"]]
+            for item in moved:
+                item["folder"], item["modified"] = r["folder"], now_ms()
+            after.append(("vault_changed", {}))
+        elif do == "start_over":
+            if self.state != "removed":
+                raise Refused("invalid", "This computer was not removed.")
+            self.state, self.vault, self.notices = "none", Vault(0), []
+            after.append(("locked", {}))
         elif do == "save_folder":
             name = " ".join(r["name"].split())
             if not 1 <= len(name) <= 48:
@@ -406,31 +519,45 @@ class Daemon:
         elif do == "strength":
             return reply("strength", {"score": min(4, len(r["password"]) // 4)}), after
         elif do == "devices":
-            return reply("devices", [
-                {"id": k, "name": d["name"], "this": k == self.this_device,
-                 "last_seen_ms": d["last"], "nearby": d["nearby"]} for k, d in self.devices.items()]), after
+            return reply("devices", self.device_list(self.devices)), after
         elif do == "rename_device":
             self.devices[r["device"]]["name"] = r["name"]
         elif do == "remove_device":
-            self.devices.pop(r["device"], None)
+            if r["device"] == self.this_device:
+                raise Refused("invalid", "You cannot remove the computer you are using.")
+            gone = self.devices.pop(r["device"], None)
+            if gone is None:
+                raise Refused("not_found", "That computer is no longer part of your vault.")
+            self.removed[r["device"]] = gone
         elif do == "allow_nearby":
-            pass
+            self.sync["joinable_until_ms"] = now_ms() + 600_000 if r["on"] else None
+            after.append(("sync_status", self.sync))
         elif do == "answer_join":
             if not self.join or self.join["session"] != r["session"]:
                 raise Refused("not_found", "That request has expired.")
             if r["allow"]:
                 self.devices[hex_id("joined", 32)] = {
-                    "name": self.join["device_name"], "last": now_ms(), "nearby": True}
+                    "name": self.join["device_name"], "last": now_ms(), "nearby": True, "added": now_ms()}
             self.join = None
             after.append(("join_request_gone", {}))
         elif do == "start_join":
             self.join_name = r["device_name"]
+            self.join_attempt += 1
             self.joining = {"step": "searching"}
-            self.later(1.0, {"step": "compare", "number": "482913"})
-            self.later(4.0, {"step": "password"})
+            self.later(1.0, {"step": "compare", "number": "482913", "confirmed": False})
+            after.append(("joining", {"progress": self.joining}))
+        elif do == "confirm_join":
+            if not self.joining or self.joining["step"] != "compare":
+                raise Refused("invalid", "There is nothing to confirm.")
+            self.joining = {**self.joining, "confirmed": True}
+            after.append(("joining", {"progress": self.joining}))
+            self.later(1.5, {"step": "password"})
         elif do == "cancel_join":
+            self.join_attempt += 1
             self.joining = None
         elif do == "finish_join":
+            if not self.joining or self.joining["step"] != "password":
+                raise Refused("invalid", "There is nothing to finish.")
             self.check_password(r["password"])
             self.joining = None
             self.state = "unlocked"
@@ -438,20 +565,63 @@ class Daemon:
         elif do == "prepare_recovery_file":
             if r["old"] is not None:
                 self.check_recovery(r["old"])
+            self.prepared["rotation"] = (client, True)
             return self.recovery_file(), after
-        elif do in ("commit_recovery_file", "cancel_recovery_file"):
-            pass
+        elif do == "commit_recovery_file":
+            self.take_prepared("rotation", client)
+            self.recovery_made = now_ms()
+            after.append(("vault_changed", {}))
+            if self.recovery_lost:
+                self.recovery_lost = False
+                after.append(("recovery_file_lost", {"lost": False}))
+        elif do == "cancel_recovery_file":
+            self.prepared.pop("rotation", None)
         elif do == "take_back_control":
+            # This computer's master password, which opens its keys.
+            self.check_password(r["password"])
             self.check_recovery(r["file"])
+            history = r.get("history", [])
+            if any(k not in self.removed for k in history):
+                raise Refused("not_found", "That no longer exists.")
+            self.removed.update({k: d for k, d in self.devices.items()
+                                 if k not in r["keep"] and k != self.this_device})
             self.devices = {k: d for k, d in self.devices.items() if k in r["keep"] or k == self.this_device}
+            self.take_back_undone = False
+            if self.state == "removed":
+                self.state = "unlocked"
+                after.append(("unlocked", {}))
+        elif do == "take_back_choices":
+            if self.state == "removed":
+                if r.get("password") is None:
+                    raise Refused("wrong_password", "Enter your master password.")
+                self.check_password(r["password"])
+            others = lambda devices: self.device_list(
+                {k: d for k, d in devices.items() if k != self.this_device})
+            return reply("take_back_choices",
+                         {"members": others(self.devices), "removed": others(self.removed)}), after
+        elif do == "dismiss_take_back_undone":
+            self.take_back_undone = False
         elif do == "connect_mailbox":
-            self.sync.update(mailbox=r["provider"], state="synced", last_ms=now_ms())
+            self.attempt += 1
+            self.pending_provider = r["provider"]
+            self.sync["signing_in"] = "code" if self.sign_in == "code" else "browser"
+            if self.sign_in in ("ok", "fail"):
+                self.signed_in_later(0.8, self.sign_in)
             after.append(("sync_status", self.sync))
             return reply("open_url", "https://example.invalid/oauth"), after
         elif do == "mailbox_code":
-            pass
+            if self.sync["signing_in"] != "code":
+                raise Refused("invalid", "Nothing is waiting for a code.")
+            self.connected()
+            after.append(("sync_status", self.sync))
+        elif do == "cancel_sign_in":
+            self.attempt += 1
+            self.sync["signing_in"] = None
+            after.append(("sync_status", self.sync))
         elif do == "disconnect_mailbox":
+            self.attempt += 1
             self.set_sync("not_backed_up")
+            self.sync["signing_in"] = None
             after.append(("sync_status", self.sync))
         elif do == "settings":
             return reply("settings", self.settings), after
@@ -474,29 +644,66 @@ class Daemon:
         elif do == "preview_import":
             if not os.path.isfile(r["path"]):
                 raise Refused("invalid", "That file could not be read.")
+            source = "chrome_csv"
+            with open(r["path"], "rb") as chosen:
+                if chosen.read(9) == b"VOULTEXP\x01":
+                    if not r.get("recovery"):
+                        return {"is": "needs_recovery_file"}, after
+                    if b"VOULT-RECOVERY" not in bytes(r["recovery"]):
+                        raise Refused("invalid", "That is not a recovery file.")
+                    source = "voult"
+            self.prepared["import"] = (client, True)
             return reply("import_preview", {
-                "source": "chrome_csv", "logins": 12, "notes": 1, "duplicates": 2,
+                "source": source, "logins": 12, "notes": 1, "duplicates": 2,
                 "skipped": [[4, "empty"], [9, "malformed"]], "unsupported": {"totp": 3}}), after
         elif do == "commit_import":
+            self.take_prepared("import", client)
             for n in range(13 if r["include_duplicates"] else 11):
                 v.add("login", "Imported %02d" % n, "sam", ["https://imported%d.example" % n], None, password="x")
             after.append(("vault_changed", {}))
         elif do == "cancel_import":
-            pass
+            self.prepared.pop("import", None)
         elif do == "export":
             self.check_password(r["password"])
+            if r["kind"] == "voult" and self.recovery_lost:
+                raise Refused("recovery_file", "No recovery file works for this vault now, so an "
+                              "encrypted export could never be opened. Export a CSV file instead.")
+            if os.path.exists(r["path"]) and not r["overwrite"]:
+                raise Refused("exists", "A file with that name already exists.")
             with open(r["path"], "w") as f:
-                f.write("fake export\n")
+                f.write("VOULTEXP\x01 fake" if r["kind"] == "voult" else "fake export\n")
         else:
             raise Refused("protocol", "Unknown request.")
         return done(), after
 
     def later(self, seconds, joining):
+        attempt = self.join_attempt
+
         def step():
             with self.lock:
-                if self.joining:
+                if self.joining and attempt == self.join_attempt:
                     self.joining = joining
                     self.emit("joining", progress=joining)
+        timer = threading.Timer(seconds, step)
+        timer.daemon = True
+        timer.start()
+
+    def connected(self):
+        self.sync.update(mailbox=self.pending_provider, state="synced", last_ms=now_ms(),
+                         signing_in=None)
+
+    def signed_in_later(self, seconds, outcome):
+        attempt = self.attempt
+
+        def step():
+            with self.lock:
+                if attempt != self.attempt:
+                    return
+                if outcome == "ok":
+                    self.connected()
+                else:
+                    self.sync["signing_in"] = "failed"
+                self.emit("sync_status", **self.sync)
         timer = threading.Timer(seconds, step)
         timer.daemon = True
         timer.start()
@@ -558,6 +765,7 @@ class Daemon:
         finally:
             with self.lock:
                 self.clients.pop(client, None)
+                self.prepared = {k: v for k, v in self.prepared.items() if v[0] is not client}
             client.close()
 
     # -- test control
@@ -569,6 +777,16 @@ class Daemon:
                 self.do_lock()
             elif cmd == "unlock":
                 self.do_unlock()
+            elif cmd == "remove":
+                self.do_remove()
+            elif cmd == "take_back_undone":
+                self.take_back_undone = True
+                self.emit("take_back_undone")
+            elif cmd == "recovery_lost":
+                self.recovery_lost = True
+                self.emit("recovery_file_lost", lost=True)
+            elif cmd == "sign_in":
+                self.sign_in = c["mode"]
             elif cmd == "join":
                 self.join = self.join_prompt()
                 self.join["device_name"] = c.get("device_name", self.join["device_name"])
@@ -579,8 +797,12 @@ class Daemon:
                 self.join = None
                 self.emit("join_request_gone")
             elif cmd == "browser":
-                self.browser = {"browser": "b2", "name": c.get("name", "Chromium")}
+                self.browser = {"browser": "b2", "name": c.get("name", "Chromium"),
+                                "program": c.get("program", "/usr/lib/chromium/chromium")}
                 self.emit("browser_request", **self.browser)
+            elif cmd == "joining":
+                self.joining = c["progress"]
+                self.emit("joining", progress=self.joining)
             elif cmd == "sync":
                 self.set_sync(c["state"])
                 self.emit("sync_status", **self.sync)

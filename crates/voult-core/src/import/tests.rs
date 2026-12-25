@@ -5,6 +5,10 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use super::*;
+use crate::crypto::RecoverySecret;
+use crate::ids::{FolderId, VaultId};
+use crate::items::{SsoProvider, SsoSignIn};
+use crate::recovery::{self, RecoveryFile};
 
 const CHROME: &[u8] = include_bytes!("../../testdata/chrome.csv");
 const BITWARDEN: &[u8] = include_bytes!("../../testdata/bitwarden.json");
@@ -673,4 +677,149 @@ fn an_impossibly_long_host_is_not_an_address() {
 fn one_row_with_url(url: &str) -> Parsed {
     let csv = format!("name,url,username,password\nA,{url},u,p\n");
     auto(csv.as_bytes())
+}
+
+// -- Voult's own -------------------------------------------------------------
+
+fn recovery_file(vault: VaultId) -> (Vec<u8>, crate::crypto::RecoveryPubs) {
+    let secret = RecoverySecret::generate();
+    let pubs = secret.keys().pubs();
+    let file = RecoveryFile {
+        vault_id: vault,
+        secret,
+    };
+    (recovery::build(&file, None, 0).to_vec(), pubs)
+}
+
+fn exported(sso: usize) -> Exported {
+    let folder = FolderId::random();
+    let item = ExportedItem {
+        kind: ItemType::Login,
+        title: String::new(),
+        username: String::new(),
+        password: Secret::default(),
+        urls: vec![
+            "https://example.com/path".into(),
+            "javascript:alert(1)".into(),
+        ],
+        sso: (0..sso)
+            .map(|i| SsoSignIn {
+                provider: SsoProvider::Github,
+                account: format!("a{i}"),
+            })
+            .collect(),
+        notes: Secret::new(",".repeat(MAX_VALUES + 1)),
+        folder: Some(folder),
+        favicon: "data:image/png;base64,AA".into(),
+        created_ms: 1,
+        modified_ms: 2,
+    };
+    Exported {
+        items: vec![item],
+        folders: vec![(folder, "Work".into())],
+    }
+}
+
+#[test]
+fn an_export_says_what_is_wrong_with_it() {
+    let vault = VaultId([7; 32]);
+    let (file, pubs) = recovery_file(vault);
+    let mut plain = exported(1);
+    plain.items[0].notes = Secret::new("n");
+    let sealed = seal_export(&plain, vault, &pubs).unwrap();
+    assert_eq!(detect(&sealed), Ok(Source::Voult));
+    assert_eq!(parse_export(&sealed, &file).unwrap().skipped.len(), 0);
+
+    let other = recovery_file(vault).0;
+    let wrong = |file: &[u8], key: &[u8]| parse_export(file, key).unwrap_err();
+    assert_eq!(wrong(&sealed, &other), ImportError::WrongRecoveryFile);
+    assert_eq!(wrong(&sealed, b"%PDF-1.4"), ImportError::NotRecoveryFile);
+    assert_eq!(wrong(&sealed, &sealed), ImportError::NotRecoveryFile);
+    assert_eq!(wrong(&file, &file), ImportError::Unrecognised);
+    let mut bad = sealed.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert_eq!(wrong(&bad, &file), ImportError::Damaged);
+    // Cut anywhere, or one bit changed anywhere: refused, never a panic.
+    for end in [0, 1, 9, 40, 41, 43, 60, 140, sealed.len() - 1] {
+        assert!(parse_export(&sealed[..end], &file).is_err(), "{end}");
+    }
+    for at in (0..200).step_by(3) {
+        let mut bad = sealed.clone();
+        bad[at] ^= 1;
+        // The vault id is bound too.
+        assert!(parse_export(&bad, &file).is_err(), "{at}");
+    }
+}
+
+#[test]
+fn an_export_is_held_to_the_same_rules_as_other_files() {
+    let vault = VaultId([7; 32]);
+    let (file, pubs) = recovery_file(vault);
+    let parse = |e: &Exported| parse_export(&seal_export(e, vault, &pubs).unwrap(), &file).unwrap();
+    // Commas in notes are not structure; the notes are still too long.
+    assert_eq!(parse(&exported(0)).skipped, [(1, SkipReason::TooLarge)]);
+    let mut good = exported(2);
+    good.items[0].notes = Secret::new("a\r\nb");
+    let draft = parse(&good).drafts.remove(0);
+    assert_eq!(draft.urls, ["https://example.com"]);
+    assert_eq!(draft.notes.expose(), "a\nb\n\nAddress: javascript:alert(1)");
+    assert_eq!(
+        (draft.title.as_str(), draft.favicon.as_str()),
+        ("example.com", "")
+    );
+    assert_eq!(
+        (draft.sso.len(), draft.folder.as_deref()),
+        (2, Some("Work"))
+    );
+    good.items[0].sso = exported(51).items.remove(0).sso;
+    assert_eq!(parse(&good).skipped, [(1, SkipReason::TooLarge)]);
+}
+
+#[test]
+fn voult_csv_is_told_from_chrome_and_a_folder_column_elsewhere_is_still_custom() {
+    let ours = b"name,url,username,password,note,type,folder\n\
+        N,,,,\"a\nb\",note,Work\nL,\"https://a.example\nhttps://b.example\",u,p,,login,\n";
+    assert_eq!(detect(ours), Ok(Source::VoultCsv));
+    let parsed = auto(ours);
+    let [note, login] = &parsed.drafts[..] else {
+        panic!("{parsed:?}")
+    };
+    assert_eq!(
+        (note.kind, note.folder.as_deref()),
+        (ItemType::Note, Some("Work"))
+    );
+    assert_eq!((login.urls.len(), login.folder.as_deref()), (2, None));
+    assert!(parsed.unsupported.is_empty());
+    let other = b"name,url,username,password,folder\nL,https://a.example,u,p,Work\n";
+    assert_eq!(detect(other), Ok(Source::ChromeCsv));
+    let parsed = auto(other);
+    assert_eq!(parsed.drafts[0].folder, None);
+    assert_eq!(parsed.unsupported, counts(&[(Unsupported::CustomField, 1)]));
+}
+
+#[test]
+fn voults_own_files_keep_every_address_that_can_be_saved() {
+    let kept = [
+        "https://a.example",
+        "androidapp://com.example",
+        "ssh://git@host:22",
+        "me@example.com",
+        "the router",
+    ];
+    let row = format!(
+        "A,\"{}\njavascript:alert(1)\",u,p,,login,\n",
+        kept.join("\n")
+    );
+    let csv = format!("name,url,username,password,note,type,folder\n{row}");
+    let draft = auto(csv.as_bytes()).drafts.remove(0);
+    assert_eq!(draft.urls, kept);
+    assert_eq!(draft.notes.expose(), "Address: javascript:alert(1)");
+
+    let vault = VaultId([7; 32]);
+    let (file, pubs) = recovery_file(vault);
+    let mut mine = exported(0);
+    mine.items[0].notes = Secret::default();
+    mine.items[0].urls = kept.map(String::from).to_vec();
+    let sealed = seal_export(&mine, vault, &pubs).unwrap();
+    assert_eq!(parse_export(&sealed, &file).unwrap().drafts[0].urls, kept);
 }

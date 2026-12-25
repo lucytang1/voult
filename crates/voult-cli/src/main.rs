@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use serde_json::Value;
 use voult_core::generator::Options;
 use voult_core::items;
-use voult_proto::app::{ExportKind, Input, Reply, Request};
+use voult_proto::app::{ExportKind, Input, Provider, Reply, Request, VaultState};
 use voult_proto::{Envelope, MAX_APP, Role, ServerMessage, Text, client};
 
 const USAGE: &str = "\
@@ -32,10 +32,23 @@ voult-cli [--password-fd N] <command>
   trash|restore|purge ID...
   folders [add NAME | rename ID NAME | trash ID]
   devices [rename ID NAME | remove ID]
+  move ID... --folder ID|none
+  join start --device NAME [--mailbox] | join confirm | cancel | finish
+  nearby on|off               (lets another computer on this network join)
+  allow | deny                (answers the computer that asks to join)
+  mailbox drive|dropbox|folder:PATH|disconnect   (folder: debug builds)
+  mailbox-code                (reads the pasted code like a password)
+  sync
+  restore-vault --recovery-file PATH --device NAME
+  take-back --recovery-file PATH [--keep ID]... [--history ID]...
+  take-back-choices           (on a removed computer, asks the password)
+  dismiss-undone              (\"Take back control\" was undone: seen)
+  start-over                  (only on a removed computer)
   generate [--length N]
   copied                      (reads the copied text like a password)
   settings [--idle MINUTES|never] [--clear-clipboard SECONDS]
-  import PATH [--commit] [--include-duplicates]
+  import PATH [--recovery-file PATH] [--commit] [--include-duplicates]
+                              (a .voult export needs its recovery file)
   export PATH [--csv]
   raw JSON                    (any request, e.g. '{\"do\":\"sync_now\"}')
 
@@ -350,6 +363,115 @@ fn run(mut args: Args) -> Result<()> {
             },
             Some(other) => return Err(format!("unknown devices command {other}")),
         },
+        "move" => {
+            let folder = args.required("--folder")?;
+            let folder = match folder.as_str() {
+                "none" => None,
+                _ => Some(id(folder)?),
+            };
+            Request::MoveItems {
+                items: ids(&mut args)?,
+                folder,
+            }
+        }
+        "join" => match args.next("start, confirm, cancel or finish")?.as_str() {
+            "start" => Request::StartJoin {
+                mailbox: args.flag("--mailbox"),
+                device_name: args.required("--device")?,
+            },
+            "confirm" => Request::ConfirmJoin,
+            "cancel" => Request::CancelJoin,
+            "finish" => Request::FinishJoin {
+                password: secrets.read("Master password")?,
+            },
+            other => return Err(format!("unknown join command {other}")),
+        },
+        "nearby" => Request::AllowNearby {
+            on: match args.next("on or off")?.as_str() {
+                "on" => true,
+                "off" => false,
+                other => return Err(format!("expected on or off, not {other}")),
+            },
+        },
+        "allow" | "deny" => {
+            let Reply::Status(status) = daemon.ask(Request::Status)? else {
+                return Err("expected a status".to_owned());
+            };
+            let prompt = status.join.ok_or("no computer is asking to join")?;
+            print(&prompt)?;
+            Request::AnswerJoin {
+                session: prompt.session,
+                allow: command == "allow",
+            }
+        }
+        "mailbox" => {
+            let target = args.next("drive, dropbox, folder:PATH or disconnect")?;
+            args.done()?;
+            let provider = match target.as_str() {
+                "drive" => Provider::Drive,
+                "dropbox" => Provider::Dropbox,
+                "disconnect" => return daemon.run(Request::DisconnectMailbox),
+                folder => {
+                    let path = folder
+                        .strip_prefix("folder:")
+                        .ok_or_else(|| format!("unknown mailbox {folder}"))?;
+                    // The folder's path travels as the sign-in "code".
+                    let code = Text::new(absolute(path.to_owned())?);
+                    daemon.ask(Request::ConnectMailbox {
+                        provider: Provider::Folder,
+                    })?;
+                    return daemon.run(Request::MailboxCode { code });
+                }
+            };
+            return daemon.run(Request::ConnectMailbox { provider });
+        }
+        "mailbox-code" => Request::MailboxCode {
+            code: secrets.read("Code")?,
+        },
+        "sync" => Request::SyncNow,
+        "restore-vault" => {
+            let file = read_file(&args.required("--recovery-file")?)?;
+            let device_name = args.required("--device")?;
+            args.done()?;
+            let password = secrets.new_one("New password")?;
+            // Setup belongs to this connection, as for `create`.
+            daemon.ask(Request::PrepareRestore {
+                file,
+                device_name,
+                password,
+            })?;
+            return daemon.run(Request::CommitSetup);
+        }
+        "take-back" => {
+            let file = read_file(&args.required("--recovery-file")?)?;
+            let mut keep = Vec::new();
+            while let Some(device) = args.option("--keep")? {
+                keep.push(id(device)?);
+            }
+            let mut history = Vec::new();
+            while let Some(device) = args.option("--history")? {
+                history.push(id(device)?);
+            }
+            Request::TakeBackControl {
+                file,
+                keep,
+                history,
+                password: secrets.read("Master password")?,
+            }
+        }
+        "take-back-choices" => {
+            let Reply::Status(status) = daemon.ask(Request::Status)? else {
+                return Err("expected a status".to_owned());
+            };
+            let removed = status.state == VaultState::Removed;
+            Request::TakeBackChoices {
+                password: removed
+                    .then(|| secrets.read("Master password"))
+                    .transpose()?,
+            }
+        }
+        "dismiss-undone" => Request::DismissTakeBackUndone,
+        "start-over" => Request::StartOver,
         "generate" => {
             let mut options = Options::default();
             if let Some(length) = args.option("--length")? {
@@ -409,9 +531,11 @@ fn run(mut args: Args) -> Result<()> {
         "import" => {
             let commit = args.flag("--commit");
             let include_duplicates = args.flag("--include-duplicates");
+            let recovery = args.option("--recovery-file")?;
+            let recovery = recovery.map(|p| read_file(&p)).transpose()?;
             let path = absolute(args.next("a path")?)?;
             args.done()?;
-            daemon.run(Request::PreviewImport { path })?;
+            daemon.run(Request::PreviewImport { path, recovery })?;
             return daemon.run(if commit {
                 Request::CommitImport { include_duplicates }
             } else {
@@ -429,6 +553,7 @@ fn run(mut args: Args) -> Result<()> {
                 path,
                 kind,
                 password: secrets.read("Master password")?,
+                overwrite: false,
             }
         }
         "raw" => serde_json::from_str(&args.next("a request")?)

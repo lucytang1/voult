@@ -42,9 +42,15 @@ pub fn labelled(label: impl Into<SharedString>, control: impl IntoElement) -> Di
         .child(control)
 }
 
+/// A single-line field, 32 px high like the other controls. `Input::h` itself
+/// only applies to several lines, and its sizes count in rems (here 13 px).
+pub fn input(state: &Entity<InputState>) -> Input {
+    Styled::h(Input::new(state), theme::CONTROL)
+}
+
 /// A labelled single-line field.
 pub fn text_field(label: &'static str, state: &Entity<InputState>) -> Div {
-    labelled(label, Input::new(state).aria_label(label).h(theme::CONTROL))
+    labelled(label, input(state).aria_label(label))
 }
 
 /// A labelled multi-line field.

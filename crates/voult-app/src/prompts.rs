@@ -26,6 +26,27 @@ impl Prompt {
     }
 }
 
+/// What the daemon saw of the asker, in a sentence of its own. A long path
+/// keeps both ends, where the folder and the program's name are.
+fn program_line(program: Option<&str>) -> String {
+    const HEAD: usize = 40;
+    const TAIL: usize = 80;
+    let Some(program) = program else {
+        return "Voult could not see which program is asking.".into();
+    };
+    let clean: Vec<char> = voult_proto::shown(program)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let path: String = match clean.len() > HEAD + TAIL {
+        true => (clean[..HEAD].iter().chain(&['\u{2026}']))
+            .chain(&clean[clean.len() - TAIL..])
+            .collect(),
+        false => clean.iter().collect(),
+    };
+    format!("The program asking is {path}")
+}
+
 /// Emitted once the user has answered.
 pub struct Answered;
 
@@ -38,7 +59,9 @@ pub struct PromptView {
     armed: bool,
     busy: bool,
     error: Option<SharedString>,
-    _arm: Task<()>,
+    /// Counts down while the window has focus.
+    arm: Option<Task<()>>,
+    _activation: Subscription,
 }
 
 impl EventEmitter<Answered> for PromptView {}
@@ -47,22 +70,35 @@ impl PromptView {
     pub fn new(prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let arm = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ARM_AFTER).await;
-            let _ = this.update(cx, |this, cx| {
-                this.armed = true;
-                cx.notify();
-            });
-        });
-        Self {
+        let activation = cx.observe_window_activation(window, Self::arm);
+        let mut this = Self {
             prompt,
             dialog: None,
             focus,
             armed: false,
             busy: false,
             error: None,
-            _arm: arm,
-        }
+            arm: None,
+            _activation: activation,
+        };
+        this.arm(window, cx);
+        this
+    }
+
+    /// The delay before `Allow` counts from when the window has focus: a window
+    /// that opened behind another must not be ready the instant it is raised.
+    fn arm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.armed = false;
+        self.arm = window.is_window_active().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARM_AFTER).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.armed = true;
+                    cx.notify();
+                });
+            })
+        });
+        cx.notify();
     }
 
     pub fn in_dialog(prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -127,7 +163,8 @@ impl PromptView {
     fn title(&self) -> String {
         match &self.prompt {
             Prompt::Join(p) => format!("{} wants to join", ui::short_name(&p.device_name)),
-            Prompt::Browser(p) => format!("Allow {} to use Voult?", ui::short_name(&p.name)),
+            // The name is the asker's own word, so it is not the question.
+            Prompt::Browser(_) => "Allow a browser to use Voult?".into(),
         }
     }
 
@@ -135,30 +172,12 @@ impl PromptView {
         let mut body: Vec<AnyElement> = Vec::new();
         match &self.prompt {
             Prompt::Join(p) => {
-                // "482 913" on screen, one digit at a time for screen readers.
-                let (a, b) = p.number.split_at(p.number.len() / 2);
-                let spelled = |half: &str| {
-                    let digits: Vec<String> = half.chars().map(String::from).collect();
-                    digits.join(" ")
-                };
                 body.push(
                     ui::text("Does it show this number?")
                         .text_color(color(theme::MUTED))
                         .into_any_element(),
                 );
-                body.push(
-                    div()
-                        .id("number")
-                        .role(Role::Label)
-                        .aria_value(format!("{}, {}", spelled(a), spelled(b)))
-                        .py_2()
-                        .text_center()
-                        .text_size(px(32.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
-                        .child(format!("{a} {b}"))
-                        .into_any_element(),
-                );
+                body.push(ui::number(&p.number).into_any_element());
                 body.push(
                     div()
                         .flex()
@@ -177,11 +196,29 @@ impl PromptView {
                         .into_any_element(),
                 );
             }
-            Prompt::Browser(_) => body.push(
-                ui::text("It will be able to fill and save logins while Voult is unlocked.")
+            Prompt::Browser(p) => {
+                body.push(
+                    ui::text(format!(
+                        "It calls itself \u{201c}{}\u{201d}. Voult cannot check that.",
+                        ui::short_name(&p.name)
+                    ))
+                    .into_any_element(),
+                );
+                body.push(
+                    ui::text(program_line(p.program.as_deref()))
+                        .line_clamp(4)
+                        .text_color(color(theme::WARN))
+                        .into_any_element(),
+                );
+                body.push(
+                    ui::text(
+                        "It will be able to fill and save logins while Voult is unlocked. \
+                         Only allow this if you just set up the extension there.",
+                    )
                     .text_color(color(theme::MUTED))
                     .into_any_element(),
-            ),
+                );
+            }
         }
         body.extend(
             self.error
@@ -194,11 +231,12 @@ impl PromptView {
     fn buttons(&self, cx: &mut Context<Self>) -> [ui::Button; 2] {
         [
             ui::button("deny", "Don't allow")
-                .disabled(self.busy)
+                .busy(self.busy)
                 .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
             ui::button("allow", "Allow")
                 .primary()
-                .disabled(self.busy || !self.armed)
+                .disabled(!self.armed)
+                .busy(self.busy)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.armed {
                         this.answer(true, cx)
@@ -213,7 +251,10 @@ impl Render for PromptView {
         let [deny, allow] = self.buttons(cx);
         let body = self.body();
         if let Some(focus) = &self.dialog {
-            let mut dialog = ui::dialog(focus, self.title()).action(deny).action(allow);
+            let mut dialog = ui::dialog(focus, self.title())
+                .priority(1)
+                .action(deny)
+                .action(allow);
             dialog.extend(body);
             return dialog.into_any_element();
         }

@@ -1,430 +1,570 @@
-// Voult extension service worker (MV3, vanilla TS — no DOM, no React).
-//
-// Owns all privileged state: vault key + decrypted items in memory while
-// unlocked, session/device records in storage. The popup unloads when closed,
-// so every popup view is a projection of this worker via messages. Content
-// scripts never see the vault — only per-gesture fill payloads and match
-// lists for the tab the worker derives from `sender.tab.url`.
+// Service worker: a thin client of the Voult daemon. It keeps no vault, no
+// keys and no logins; it asks each time. Page origins come from Chrome's
+// sender data, never from a page, and a password is only ever delivered to the
+// document (`documentId`) that was there when the user clicked.
 
-import type { ExtensionMessage, FillBestMessage } from "../lib/messaging";
-import { EXTENSION_VERSION } from "./version";
+import { Host, HostError, type PortLike } from "./host.ts";
+import { TabMemory } from "./memory.ts";
+import type { DaemonEvent, HostControl, ItemId, Login } from "./protocol.ts";
+import { browserName, inFolder } from "../lib/display.ts";
 import {
-  adoptSessionProbe,
-  clearPendingPrompt,
-  confirmPendingPrompt,
-  credentialForFill,
-  clearPendingOAuthFor,
-  evaluateCandidate,
-  evaluateOAuthPageState,
-  getPendingPrompt,
-  getPopupState,
-  handleAlarm,
-  isUnlocked,
-  logout,
-  markNeverOrigin,
-  normalizeServerUrl,
-  oauthSignInsForFill,
-  pairWithCode,
-  publishLock,
-  pushSave,
-  pushSaveOAuth,
-  queryLogins,
-  recordOAuthClick,
-  resetOnboarding,
-  restoreOnStartup,
-  saveOnboarding,
-  setFolderSelection,
-  setPendingPrompt,
-  syncSession,
-  unlockWithDevice,
-  unlockWithPassword,
-} from "./vault";
-import { decideFillBest, originOfUrl } from "@voult/vault-core";
-import {
-  ACTIVE_VAULT_KEY,
-  LOCKED_FLAG_KEY,
-  getLocalValue,
-  getSessionValue,
-  setLocalValue,
-  setSessionValue,
-} from "../lib/storage";
+  CHANGED,
+  type Card,
+  type Done,
+  type DocumentMessage,
+  type PageMessage,
+  type PopupList,
+  type PopupMessage,
+  type PopupStatus,
+  type Status,
+  type Suggestions,
+} from "../lib/messages.ts";
 
-function tabOrigin(tab: chrome.tabs.Tab | undefined): string | null {
-  if (!tab?.url) return null;
+const HOST = "app.voult.host";
+const START_WAIT = 8_000;
+const MAX_PAGES = 50;
+
+let status: Status = "connecting";
+/** The daemon was greeted before it had a vault, so it could not ask to allow us. */
+let askedTooEarly = false;
+let clearSeconds = 30;
+const tabs = new TabMemory();
+/** Settles once the current port's daemon connection has been greeted. */
+let greeting: Promise<void> = Promise.resolve();
+let greeted: () => void = () => undefined;
+let started: (() => void) | null = null;
+
+const host = new Host(() => chrome.runtime.connectNative(HOST) as unknown as PortLike, {
+  opened() {
+    status = "connecting";
+    // The host speaks first: `connected` or `daemon_down`.
+    greeting = new Promise((resolve) => {
+      greeted = resolve;
+      setTimeout(resolve, START_WAIT);
+    });
+  },
+  closed(installed) {
+    // lastError must be read, or Chrome reports it as unchecked.
+    const reason = chrome.runtime.lastError?.message;
+    console.warn(`[voult] native port closed: ${reason ?? "no reason"}`);
+    setStatus(installed ? "connecting" : "host_missing");
+    greeted();
+    started?.();
+  },
+  control: onControl,
+  event: onEvent,
+});
+
+function setStatus(next: Status): void {
+  if (status === next) return;
+  status = next;
+  console.info(`[voult] ${next}`);
+  changed();
+}
+
+/** Tells an open popup to read again. */
+function changed(): void {
+  chrome.runtime.sendMessage(CHANGED).catch(() => undefined);
+}
+
+let secretPromise: Promise<string> | null = null;
+
+/** Identifies this browser profile to the daemon, which stores only a hash. */
+function browserSecret(): Promise<string> {
+  return (secretPromise ??= (async () => {
+    const { browserSecret } = await chrome.storage.local.get("browserSecret");
+    if (typeof browserSecret === "string") return browserSecret;
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const secret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    await chrome.storage.local.set({ browserSecret: secret });
+    return secret;
+  })());
+}
+
+/** `connect` must be the first request on every connection to the daemon. */
+async function greet(): Promise<void> {
+  const brands = (navigator as { userAgentData?: { brands: { brand: string }[] } }).userAgentData?.brands;
   try {
-    return originOfUrl(tab.url);
+    const secret = await browserSecret();
+    await host.request({ do: "connect", secret, browser: browserName(brands ?? []) }, "state").catch((e) => {
+      // Either answer is fine here; `state` below says which.
+      if (!(e instanceof HostError && (e.code === "needs_approval" || e.code === "protocol"))) throw e;
+    });
+    await readState();
+    askedTooEarly = status === "no_vault";
+  } catch (e) {
+    note(e);
+  }
+}
+
+async function readState(): Promise<void> {
+  try {
+    const reply = await host.request({ do: "state" }, "state");
+    clearSeconds = reply.clear_clipboard_seconds;
+    setStatus(reply.state);
+  } catch (e) {
+    note(e);
+  }
+}
+
+/** Keeps `status` in step with what an error says about the daemon. */
+function note(error: unknown): void {
+  if (!(error instanceof HostError)) return;
+  if (error.code === "locked") setStatus("locked");
+  else if (error.code === "offline") setStatus("daemon_down");
+  else if (error.code === "needs_approval") setStatus("needs_approval");
+  else if (error.code === "no_vault") setStatus("no_vault");
+  else if (error.code === "not_member") setStatus("removed");
+  else if (error.code !== "disconnected") console.warn(`[voult] request failed: ${error.code}`);
+}
+
+/**
+ * Connects if needed and waits for the greeting: the daemon refuses anything
+ * sent before \`connect\`, as it would right after Chrome restarted the worker.
+ */
+async function ready(): Promise<void> {
+  host.open();
+  await greeting;
+}
+
+/** Connects if needed and returns a status that is current. */
+async function current(): Promise<Status> {
+  await ready();
+  // A greeting that failed (the daemon errs or hangs) is tried again.
+  if (status === "connecting") await (greeting = greet());
+  // Without a greeting the daemon would only say "needs approval".
+  if (status !== "daemon_down" && status !== "host_missing" && status !== "connecting") await readState();
+  return status;
+}
+
+/** The host watches the daemon and says when it goes and comes back. */
+function onControl(message: HostControl["host"]): void {
+  if (message === "daemon_down") {
+    setStatus("daemon_down");
+    tabs.forgetChosen();
+    closeAll();
+    greeted();
+    started?.();
+    return;
+  }
+  // Every `connected` is a new daemon connection, which wants `connect` first.
+  const done = greet().then(() => {
+    greeted();
+    started?.();
+    offerWaiting();
+  });
+  greeting = done;
+}
+
+function onEvent(event: DaemonEvent): void {
+  if (event === "locked") {
+    setStatus("locked");
+    tabs.forgetChosen();
+    closeAll();
+    void chrome.storage.session.remove("folder");
+    // Removal from the vault arrives as a lock too: ask which this was.
+    void readState();
+  } else if (event === "unlocked" && askedTooEarly) {
+    // The vault has just been made: greeting again is what raises the question.
+    greeting = greet();
+  } else if (event === "unlocked") {
+    setStatus("unlocked");
+    offerWaiting();
+  } else if (event === "browser_approved") {
+    void readState().then(offerWaiting);
+  }
+  changed();
+}
+
+/** Takes suggestions and cards, with their usernames, off every page. */
+function closeAll(): void {
+  void chrome.tabs.query({}).then((all) => {
+    for (const { id } of all) {
+      if (id !== undefined) {
+        chrome.tabs.sendMessage(id, { do: "close" } satisfies DocumentMessage, { frameId: 0 }).catch(() => undefined);
+      }
+    }
+  });
+}
+
+/** Logins submitted while locked are offered now. */
+function offerWaiting(): void {
+  for (const tab of tabs.waiting()) {
+    chrome.tabs.sendMessage(tab, { do: "card" } satisfies DocumentMessage, { frameId: 0 }).catch(() => undefined);
+  }
+}
+
+async function unlock(): Promise<boolean> {
+  try {
+    await host.request({ do: "request_unlock" }, "done");
+  } catch (e) {
+    note(e);
+  }
+  await readState();
+  return status === "unlocked";
+}
+
+async function folderFilter(): Promise<string | null> {
+  const { folder } = await chrome.storage.session.get("folder");
+  return typeof folder === "string" ? folder : null;
+}
+
+async function loginsFor(origin: string): Promise<Login[]> {
+  return inFolder(await host.request({ do: "logins_for", origin }, "logins"), await folderFilter());
+}
+
+/** One document of one tab, fixed at the moment of the user's click. */
+interface Target {
+  tab: number;
+  documentId: string;
+  origin: string;
+}
+
+function send(target: Target, message: DocumentMessage): Promise<unknown> {
+  return chrome.tabs.sendMessage(target.tab, message, { documentId: target.documentId });
+}
+
+/** The current tab's top document. Needs `activeTab`, which the popup has. */
+async function activeTarget(): Promise<Target | null> {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id === undefined) return null;
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => window.origin,
+    });
+    const origin = result?.result;
+    if (!result?.documentId || !origin || !/^https?:/.test(origin)) return null;
+    return { tab: tab.id, documentId: result.documentId, origin };
   } catch {
+    // A browser page, the web store, or no access.
     return null;
   }
 }
 
-chrome.runtime.onInstalled.addListener((details) => {
-  // Install/update only — never secrets, origins, or vault material.
-  console.info(`[voult] extension ${details.reason}`, { version: EXTENSION_VERSION });
-});
-
-// Silent device unlock on worker/browser startup, governed by the durable lock
-// policy (`restoreOnStartup`): Never or a still-open idle window restores;
-// a manual/peer lock or an elapsed idle deadline stays locked.
-// When nothing is onboarded yet, opportunistically adopt the web session's
-// vault so the popup opens on the password screen instead of Connect.
-async function startupUnlock(): Promise<void> {
-  try {
-    let id = await getLocalValue<string>(ACTIVE_VAULT_KEY);
-    if (!id) {
-      id = await adoptSessionProbe();
-      if (!id) return;
-    }
-    // Fast path for a lock recorded earlier in this browser session. The
-    // durable lock record is what survives a browser restart.
-    if (await getSessionValue<number>(LOCKED_FLAG_KEY)) return;
-    const unlocked = await restoreOnStartup();
-    if (!unlocked) await setSessionValue(LOCKED_FLAG_KEY, 1);
-  } catch (e) {
-    console.warn("[voult] startup unlock skipped", e);
+/**
+ * Puts one login into `target`. `link` records a "Use here?" answer first, and
+ * is honoured only for a login the daemon itself ranks as related.
+ */
+async function fill(target: Target, item: ItemId, link: boolean, usernameOnly: boolean): Promise<Done> {
+  const login = (await host.request({ do: "logins_for", origin: target.origin }, "logins")).find(
+    (l) => l.item === item,
+  );
+  if (!login || (login.rank === "related" && !link)) {
+    return { ok: false, message: "This login is not saved for this site." };
   }
+  try {
+    await send(target, { do: "ping" });
+  } catch {
+    return { ok: false, message: "The page changed. Nothing was filled." };
+  }
+  if (login.rank === "related") {
+    await host.request({ do: "link_origin", item, origin: target.origin }, "done");
+  }
+  if (usernameOnly) {
+    // The password is not requested until the page asks for it.
+    tabs.set(target.tab, "chosen", { item, username: login.username });
+    await send(target, { do: "fill", username: login.username, password: null });
+  } else {
+    const creds = await host.request({ do: "fill", item, origin: target.origin }, "credentials");
+    // Addressed to the document: if it is gone, Chrome delivers to nothing.
+    await send(target, { do: "fill", username: creds.username, password: creds.password });
+    tabs.delete(target.tab, "chosen");
+  }
+  return { ok: true };
 }
 
-void startupUnlock();
+async function suggest(target: Target): Promise<Suggestions> {
+  const now = await current();
+  if (now === "locked") return { state: "locked" };
+  if (now !== "unlocked") return { state: "none" };
+  const logins = await loginsFor(target.origin);
+  const chosen = tabs.get(target.tab, "chosen")?.item;
+  logins.sort((a, b) => Number(b.item === chosen) - Number(a.item === chosen));
+  const items = logins.filter((l) => l.rank === "related").map((l) => l.item);
+  tabs.set(target.tab, "offered", { documentId: target.documentId, items });
+  return { state: "ready", logins };
+}
 
-chrome.runtime.onMessage.addListener(
-  (msg: ExtensionMessage, sender, sendResponse: (r: unknown) => void) => {
-    // Only our own contexts may message the worker.
-    if (sender.id !== chrome.runtime.id) return false;
-    void (async () => {
-      try {
-        switch (msg.type) {
-          case "PING":
-            sendResponse("PONG");
-            break;
-          case "GET_STATE": {
-            // Check-on-use convergence: a peer's lock/logout/switch lands
-            // before the popup renders. Offline → render from local state.
-            try {
-              await syncSession();
-            } catch {
-              // Offline — popup reflects last known state.
-            }
-            // tabOrigin comes from the popup (activeTab-granted tab URL).
-            sendResponse(await getPopupState(msg.tabOrigin));
-            break;
-          }
-          case "SAVE_ONBOARDING":
-            await saveOnboarding(msg.vaultId, msg.serverUrl);
-            sendResponse(await getPopupState());
-            break;
-          case "ADOPT_SESSION": {
-            // Auto-discovery: no vault typed — adopt the web session's vault
-            // when one exists in this browser profile.
-            const id = await adoptSessionProbe();
-            if (!id) throw new Error("No web session found — sign in to the web app first, or pair with a code.");
-            sendResponse(await getPopupState());
-            break;
-          }
-          case "PAIR_WITH_CODE":
-            await pairWithCode(msg.code, msg.serverUrl);
-            sendResponse(await getPopupState());
-            break;
-          case "RESET_ONBOARDING":
-            await resetOnboarding();
-            sendResponse(await getPopupState());
-            break;
-          case "UNLOCK_WITH_PASSWORD":
-            // The password lives only in this transient message scope; the
-            // worker derives + discards it (never stored, never logged).
-            await unlockWithPassword(msg.password);
-            sendResponse(await getPopupState());
-            break;
-          case "UNLOCK_WITH_DEVICE": {
-            const ok = await unlockWithDevice();
-            if (!ok) throw new Error("Device unlock unavailable — enter the master password.");
-            sendResponse(await getPopupState());
-            break;
-          }
-          case "LOCK":
-            await publishLock();
-            sendResponse(await getPopupState());
-            break;
-          case "LOGOUT":
-            await logout();
-            sendResponse(await getPopupState());
-            break;
-          case "SET_SETTINGS": {
-            if (msg.serverUrl !== undefined) {
-              const normalized = normalizeServerUrl(msg.serverUrl);
-              await setLocalValue("voult.serverUrl", normalized);
-            }
-            if (msg.lockTimeoutMinutes !== undefined) {
-              // 0 means "Never" (same sentinel as the web app). Clamp to the
-              // shared 4-hour ceiling; a corrupt value must not disable the
-              // timer silently.
-              const raw = Math.floor(msg.lockTimeoutMinutes);
-              const mins = Number.isFinite(raw) ? Math.min(240, Math.max(0, raw)) : 5;
-              await setLocalValue("voult.lockTimeoutMinutes", mins);
-            }
-            sendResponse(await getPopupState());
-            break;
-          }
-          case "SET_FOLDER": {
-            // The popup's folder filter outlives the popup: the worker keeps it
-            // (cleared by every lock) and uses it to scope page suggestions and
-            // save destinations. The reply is a full state so this site's
-            // matches reflect the new scope.
-            await setFolderSelection(msg.folderId);
-            sendResponse(await getPopupState(msg.tabOrigin));
-            break;
-          }
-          case "QUERY_LOGINS": {
-            // Origin is stamped from the sender tab — page claims ignored.
-            const origin = tabOrigin(sender.tab);
-            sendResponse(origin ? queryLogins(origin) : []);
-            break;
-          }
-          case "FILL_CREDENTIAL": {
-            const origin = tabOrigin(sender.tab);
-            if (!origin) throw new Error("Unknown tab origin.");
-            // Pre-release convergence: never hand out a credential after a
-            // peer locked/logged-out/switched, even if the local worker has
-            // not yet converged (stale-unlocked). Offline → local state rules.
-            try {
-              await syncSession();
-            } catch {
-              // Offline — fall through to the in-memory match check.
-            }
-            // Confirm the credential actually matches this tab before
-            // releasing it — a compromised renderer asking for an unrelated
-            // id gets nothing.
-            const matches = queryLogins(origin);
-            if (!matches.some((m) => m.id === msg.id)) {
-              throw new Error("Login does not match this site.");
-            }
-            // Passwordless SSO logins hold no secret: answer with a highlight
-            // directive (methods) instead of a credential. No password ever
-            // crosses. `ssoProviders` / `ssoProvider` are also sent so a
-            // content script from a different build still degrades to a
-            // highlight rather than a hard failure.
-            const sso = oauthSignInsForFill(msg.id);
-            if (sso && sso.length > 0) {
-              const providers = sso.map((s) => s.provider);
-              sendResponse({
-                error: "This login uses Continue-with-SSO — no password to fill.",
-                sso,
-                ssoProviders: providers,
-                ssoProvider: providers[0],
-              });
-              break;
-            }
-            sendResponse(credentialForFill(msg.id));
-            break;
-          }
-          case "FILL_ACTIVE_TAB": {
-            // Same pre-release convergence as FILL_CREDENTIAL.
-            try {
-              await syncSession();
-            } catch {
-              // Offline — fall through to local state.
-            }
-            if (!isUnlocked()) throw new Error("Vault is locked.");
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (!tab?.id) throw new Error("No active tab.");
-            await chrome.tabs.sendMessage(tab.id, { type: "VOULT_FILL_ONE", id: msg.id });
-            sendResponse({ ok: true });
-            break;
-          }
-          case "LOGIN_CANDIDATE": {
-            // Dedupe in the worker against the unlocked cache. Locked (or
-            // never-listed, or identical) captures resolve to no prompt.
-            const candidateOrigin = tabOrigin(sender.tab);
-            if (!candidateOrigin) {
-              sendResponse({ prompt: false });
-              break;
-            }
-            // A typed password wins over any in-flight SSO click on this
-            // origin — the user chose the password path.
-            clearPendingOAuthFor(candidateOrigin);
-            // The tab's own icon is what the user sees on the tab; the page's
-            // declared icon is only the fallback hint.
-            const icon = sender.tab?.favIconUrl ?? msg.faviconUrl ?? null;
-            const verdict = await evaluateCandidate(msg.username, msg.password, candidateOrigin, icon);
-            // Retain the prompted capture (memory only) so a sign-in redirect
-            // destroying the page card can re-show it on the next page.
-            if (verdict.prompt) {
-              setPendingPrompt({
-                username: msg.username,
-                password: msg.password,
-                origin: verdict.origin,
-                mode: verdict.mode,
-                faviconUrl: verdict.faviconUrl ?? icon,
-                at: Date.now(),
-              });
-            } else if (!verdict.prompt) {
-              // Already saved / never-listed: drop any stale prompt so the
-              // next page does not nag for a resolved capture.
-              clearPendingPrompt();
-            }
-            sendResponse(verdict);
-            break;
-          }
-          case "CHECK_PENDING_SAVE": {
-            // Fresh page load asking whether a pre-redirect capture is still
-            // awaiting a decision. Origin stamped from the sender tab.
-            const pageOrigin = tabOrigin(sender.tab);
-            if (!pageOrigin) {
-              sendResponse({ prompt: false });
-              break;
-            }
-            sendResponse(await getPendingPrompt(pageOrigin));
-            break;
-          }
-          case "CONFIRM_PENDING_SAVE": {
-            // User confirmed the re-shown card on the post-redirect page.
-            // The secret comes from worker memory — the new page never held it.
-            const decisionOrigin = tabOrigin(sender.tab);
-            if (!decisionOrigin) throw new Error("Unknown tab origin.");
-            const canonical = originOfUrl(decisionOrigin);
-            const icon = sender.tab?.favIconUrl ?? msg.faviconUrl ?? null;
-            const result = await confirmPendingPrompt(canonical, icon, msg.folderId);
-            sendResponse({ saved: result.saved, offline: result.offline });
-            break;
-          }
-          case "DISMISS_PENDING_SAVE": {
-            clearPendingPrompt();
-            sendResponse({ ok: true });
-            break;
-          }
-          case "SAVE_DECISION": {
-            // User confirmed in the page banner. Plaintext crossed contexts
-            // only for this explicit gesture; the worker pushes then drops it.
-            const decisionOrigin = tabOrigin(sender.tab);
-            if (!decisionOrigin) throw new Error("Unknown tab origin.");
-            const canonical = originOfUrl(decisionOrigin);
-            // Icon priority: the browser's own tab icon first (it IS what the
-            // tab shows — DOM scraping can pick a different theme/size
-            // variant), then the page-declared icon. The worker re-validates
-            // either; origin is still stamped from the sender tab.
-            const icon = sender.tab?.favIconUrl ?? msg.faviconUrl ?? null;
-            const result = await pushSave(
-              msg.username,
-              msg.password,
-              canonical,
-              msg.mode,
-              icon,
-              msg.folderId,
-            );
-            // Resolved here — the post-redirect page must not re-prompt.
-            // Offline keeps the retained prompt so a later page can retry.
-            if (result.saved) clearPendingPrompt();
-            sendResponse({ saved: result.saved, offline: result.offline });
-            break;
-          }
-          case "NEVER_ORIGIN": {
-            const neverOrigin = tabOrigin(sender.tab);
-            if (neverOrigin) await markNeverOrigin(neverOrigin);
-            clearPendingPrompt();
-            sendResponse({ ok: true });
-            break;
-          }
-          case "OAUTH_CLICK": {
-            // Click on a "Continue with X" button. Origin stamped from the
-            // sender tab — page claims ignored. Fire-and-forget for the page.
-            const clickOrigin = tabOrigin(sender.tab);
-            if (clickOrigin) recordOAuthClick(msg.provider, clickOrigin, sender.tab?.id);
-            sendResponse({ ok: true });
-            break;
-          }
-          case "OAUTH_PAGE_STATE": {
-            // SSO page (re)loaded or SPA-navigated. The worker matches the
-            // page against the in-flight click and answers prompt or not.
-            const pageOrigin = tabOrigin(sender.tab);
-            if (!pageOrigin) {
-              sendResponse({ prompt: false });
-              break;
-            }
-            sendResponse(
-              await evaluateOAuthPageState(
-                msg.offers,
-                msg.hasLoginForm,
-                msg.path,
-                pageOrigin,
-                sender.tab?.favIconUrl ?? msg.faviconUrl ?? null,
-              ),
-            );
-            break;
-          }
-          case "SAVE_OAUTH_DECISION": {
-            // User confirmed "Signed in with X?" in the page banner. No
-            // secret crosses contexts — just the provider and the account the
-            // user typed.
-            const decisionOrigin = tabOrigin(sender.tab);
-            if (!decisionOrigin) throw new Error("Unknown tab origin.");
-            const canonical = originOfUrl(decisionOrigin);
-            const icon = sender.tab?.favIconUrl ?? msg.faviconUrl ?? null;
-            const result = await pushSaveOAuth(
-              msg.provider,
-              msg.account,
-              canonical,
-              icon,
-              msg.folderId,
-            );
-            sendResponse({ saved: result.saved, offline: result.offline });
-            break;
-          }
-          default:
-            console.warn("[voult] unhandled message type");
-            sendResponse({ error: "unhandled" });
-        }
-      } catch (e) {
-        // Errors cross the message boundary as values (never throw across).
-        // Messages carry no secrets — only short failure reasons.
-        sendResponse({ error: e instanceof Error ? e.message : "Request failed." });
-      }
-    })();
-    return true;
-  },
-);
+/**
+ * "Use here?" from a page. A page process that was taken over can send it with
+ * no click at all, so it is honoured only for a login offered to this very
+ * document, once, while the user has that tab in front.
+ */
+async function mayLink(target: Target, item: ItemId): Promise<boolean> {
+  const tab = await chrome.tabs.get(target.tab).catch(() => null);
+  return !!tab?.active && tabs.takeOffer(target.tab, target.documentId, item);
+}
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  void handleAlarm(alarm);
-});
+async function destinations(): Promise<Pick<Card, "folders" | "folder">> {
+  const reply = await host.request({ do: "folders" }, "folders");
+  const filter = await folderFilter();
+  const wanted = filter === "unfiled" ? null : (filter ?? reply.default);
+  return { folders: reply.folders, folder: reply.folders.some((f) => f.id === wanted) ? wanted : null };
+}
 
-// Screen lock always locks the vault immediately. It is an environmental event
-// like the idle timer, not a deliberate user "Lock" action, so it stays local
-// to this surface and does not bump the shared epoch.
-chrome.idle.onStateChanged.addListener((state) => {
-  if (state === "locked" && isUnlocked()) {
-    console.info("[voult] locked (screen locked)");
-    void publishLock("autolock");
-  }
-});
-
-// Keyboard shortcut (Ctrl/Cmd+Shift+L): fill the single best match in the
-// active tab, or nudge the tab to show its suggestions when ambiguous.
-// `decideFillBest` is the only place that may choose an automatic fill; it
-// never selects a weak rank, so the shortcut cannot fill a merely related site.
-chrome.commands.onCommand.addListener((command) => {
-  if (command !== "fill-best-match") return;
-  void (async () => {
-    if (!isUnlocked()) return;
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || !tab.url) return;
-    let pageOrigin: string;
-    try {
-      pageOrigin = originOfUrl(tab.url);
-    } catch {
-      return;
+/** What this document should offer to save, if anything. */
+async function card(target: Target, midChoice: boolean): Promise<Card | null> {
+  const submitted = tabs.get(target.tab, "submitted");
+  if (submitted?.origin === target.origin) {
+    const offer = await host.request({ do: "check_login", ...submitted }, "save_offer");
+    if (offer.offer === "nothing") {
+      tabs.delete(target.tab, "submitted");
+      return null;
     }
-    const matches = queryLogins(pageOrigin);
-    const decision = decideFillBest(matches);
-    if (decision.kind === "none") return;
-    const message: FillBestMessage = {
-      type: "VOULT_FILL_BEST",
-      // Only an exact/linked single match gets a fillId. Otherwise the tab
-      // shows the chooser and the user picks a credential explicitly.
-      ...(decision.kind === "fill" ? { fillId: decision.match.id } : {}),
-      ids: matches.map((m) => m.id),
+    const where = await destinations();
+    if (offer.offer === "update") {
+      // An update never moves the login, so only its own folder is shown.
+      const login = (await host.request({ do: "logins_for", origin: target.origin }, "logins")).find(
+        (l) => l.item === offer.item,
+      );
+      where.folder = login?.folder ?? null;
+    }
+    return { kind: offer.offer, origin: target.origin, username: submitted.username, ...where };
+  }
+  const click = tabs.get(target.tab, "sso");
+  if (click?.origin === target.origin && !midChoice) {
+    const offer = await host.request({ do: "check_sso", origin: click.origin, provider: click.provider }, "sso_offer");
+    if (!offer.offer) {
+      tabs.delete(target.tab, "sso");
+      return null;
+    }
+    return {
+      kind: "sso",
+      origin: target.origin,
+      username: "",
+      provider: click.provider,
+      accounts: offer.accounts.slice(0, 8),
+      ...(await destinations()),
     };
-    await chrome.tabs.sendMessage(tab.id, message);
-  })();
+  }
+  return null;
+}
+
+/** The tab's own icon, stored with a new login. */
+function favicon(sender: chrome.runtime.MessageSender): string | null {
+  const url = sender.tab?.favIconUrl;
+  return url && /^https?:\/\//.test(url) && url.length <= 2048 ? url : null;
+}
+
+async function answerPage(msg: PageMessage, target: Target, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  const { tab, origin } = target;
+  const submitted = tabs.get(tab, "submitted");
+  const click = tabs.get(tab, "sso");
+  switch (msg.page) {
+    case "suggest":
+      return suggest(target);
+    case "unlock":
+      return { ok: await unlock() } satisfies Done;
+    case "fill":
+      if (msg.link && !(await mayLink(target, msg.item))) {
+        return { ok: false, message: "This login is not saved for this site." } satisfies Done;
+      }
+      return fill(target, msg.item, msg.link, msg.usernameOnly);
+    case "generate": {
+      const password = await host.request({ do: "generate", options: {} }, "secret");
+      await send(target, { do: "fill_new", password });
+      return { ok: true } satisfies Done;
+    }
+    case "username": {
+      const chosen = tabs.get(tab, "chosen");
+      // The same name keeps the picked login first on the next step.
+      tabs.set(tab, "chosen", chosen?.username === msg.username ? chosen : { username: msg.username });
+      return { ok: true } satisfies Done;
+    }
+    case "submitted": {
+      // A username from an earlier step names the account.
+      const username = msg.username || (tabs.get(tab, "chosen")?.username ?? "");
+      // The user chose a password, so a pending SSO click is stale.
+      tabs.delete(tab, "sso");
+      tabs.set(tab, "submitted", { origin, username, password: msg.password });
+      return { ok: true } satisfies Done;
+    }
+    case "card":
+      return (await current()) === "unlocked" ? card(target, msg.midChoice) : null;
+    case "save":
+      if (submitted?.origin !== origin) break;
+      await host.request(
+        // To the daemon `null` is the default folder and "" is Unfiled.
+        { do: "save", ...submitted, title: null, folder: msg.folder ?? "", favicon: favicon(sender) },
+        "id",
+      );
+      tabs.delete(tab, "submitted");
+      return { ok: true } satisfies Done;
+    case "update": {
+      if (submitted?.origin !== origin) break;
+      // Asked again: the item id never comes from the page.
+      const offer = await host.request({ do: "check_login", ...submitted }, "save_offer");
+      if (offer.offer !== "update") break;
+      await host.request({ do: "update", item: offer.item, origin, password: submitted.password }, "id");
+      tabs.delete(tab, "submitted");
+      return { ok: true } satisfies Done;
+    }
+    case "sso_click":
+      tabs.set(tab, "sso", { origin, provider: msg.provider });
+      return { ok: true } satisfies Done;
+    case "sso_save":
+      if (click?.origin !== origin) break;
+      await host.request(
+        {
+          do: "save_sso",
+          origin,
+          provider: click.provider,
+          account: msg.account,
+          folder: msg.folder ?? "",
+          favicon: favicon(sender),
+        },
+        "id",
+      );
+      tabs.delete(tab, "sso");
+      return { ok: true } satisfies Done;
+    case "never":
+      await host.request({ do: "never", origin }, "done");
+      tabs.delete(tab, "submitted");
+      tabs.delete(tab, "sso");
+      return { ok: true } satisfies Done;
+    case "dismiss":
+      tabs.delete(tab, submitted?.origin === origin ? "submitted" : "sso");
+      return { ok: true } satisfies Done;
+    case "shortcut":
+      await fillBest(target);
+      return { ok: true } satisfies Done;
+  }
+  return { ok: false, message: "There is nothing to save any more." } satisfies Done;
+}
+
+/** The shortcut: fills the best match into the page the keys were pressed on. */
+async function fillBest(target: Target): Promise<void> {
+  const now = await current();
+  if (now !== "unlocked" && !(now === "locked" && (await unlock()))) return;
+  const logins = await loginsFor(target.origin);
+  const chosen = tabs.get(target.tab, "chosen")?.item;
+  const exact = logins.filter((l) => l.rank === "exact" && l.has_password);
+  // Only an unambiguous exact match fills by itself.
+  const pick = exact.find((l) => l.item === chosen) ?? (exact.length === 1 ? exact[0] : undefined);
+  if (pick) await fill(target, pick.item, false, false);
+  else if (logins.length) await send(target, { do: "choose" });
+}
+
+async function popupStatus(): Promise<PopupStatus> {
+  return { status, clearSeconds, folder: await folderFilter() };
+}
+
+async function search(text: string): Promise<Login[]> {
+  const items: Login[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const reply = await host.request({ do: "search", text, page }, "search");
+    items.push(...reply.items);
+    if (!reply.more) break;
+  }
+  return items;
+}
+
+async function answerPopup(msg: PopupMessage): Promise<unknown> {
+  switch (msg.popup) {
+    case "status":
+      await current();
+      break;
+    case "read":
+      break;
+    case "start": {
+      const done = new Promise<void>((resolve) => {
+        started = resolve;
+        setTimeout(resolve, START_WAIT);
+      });
+      host.start();
+      await done;
+      started = null;
+      break;
+    }
+    case "retry":
+      host.reopen();
+      await greeting;
+      break;
+    case "unlock":
+      await unlock();
+      break;
+    case "open_app":
+      await host.request({ do: "open_app" }, "done");
+      break;
+    case "lock":
+      await host.request({ do: "lock" }, "done");
+      await readState();
+      break;
+    case "folder":
+      if (msg.folder === null) await chrome.storage.session.remove("folder");
+      else await chrome.storage.session.set({ folder: msg.folder });
+      break;
+    case "list": {
+      const target = await activeTarget();
+      const [items, folders, matches] = await Promise.all([
+        search(msg.text),
+        host.request({ do: "folders" }, "folders"),
+        target ? host.request({ do: "logins_for", origin: target.origin }, "logins") : [],
+      ]);
+      return { items, folders: folders.folders, matches, origin: target?.origin ?? null } satisfies PopupList;
+    }
+    case "reveal":
+      return { password: await host.request({ do: "reveal", item: msg.item, field: "password" }, "secret") };
+    case "copied":
+      await host.request({ do: "copied", text: msg.text }, "done");
+      return { ok: true } satisfies Done;
+    case "fill": {
+      const target = await activeTarget();
+      return target
+        ? fill(target, msg.item, msg.link, false)
+        : ({ ok: false, message: "Voult cannot fill this page." } satisfies Done);
+    }
+    case "highlight": {
+      const target = await activeTarget();
+      if (target) await send(target, { do: "highlight", provider: msg.provider });
+      return { ok: true } satisfies Done;
+    }
+  }
+  return popupStatus();
+}
+
+chrome.runtime.onMessage.addListener((msg: PageMessage | PopupMessage, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || typeof msg !== "object") return false;
+  let answer: Promise<unknown>;
+  if ("popup" in msg) {
+    // Listing, revealing and searching are for our own pages only.
+    if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+    // These report on the connection, or repair it.
+    const own = msg.popup === "status" || msg.popup === "read" || msg.popup === "start" || msg.popup === "retry";
+    answer = own ? answerPopup(msg) : ready().then(() => answerPopup(msg));
+  } else {
+    // Top documents only, with the origin Chrome reports ("null" when sandboxed).
+    const tab = sender.tab?.id;
+    if (tab === undefined || sender.frameId !== 0 || !sender.documentId) return false;
+    if (!sender.origin || !/^https?:/.test(sender.origin)) return false;
+    const target = { tab, documentId: sender.documentId, origin: sender.origin };
+    answer = ready().then(() => answerPage(msg, target, sender));
+  }
+  answer.then(respond, (e: unknown) => {
+    note(e);
+    respond(
+      "page" in msg && msg.page === "suggest"
+        ? ({ state: "none" } satisfies Suggestions)
+        : "page" in msg && msg.page === "card"
+          ? null
+          : { ok: false, message: e instanceof HostError ? e.message : "Something went wrong. Try again." },
+    );
+  });
+  return true;
 });
 
-console.info(`[voult] service worker ready (v${EXTENSION_VERSION})`);
+// The page answers with a message of its own, so the document and origin come
+// from Chrome's sender data. Asking for them with `scripting` here can fail: the
+// page may not yet know of the `activeTab` grant this key press gave.
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== "fill-best-match" || tab?.id === undefined) return;
+  chrome.tabs
+    .sendMessage(tab.id, { do: "shortcut" } satisfies DocumentMessage, { frameId: 0 })
+    // A page Voult does not run on.
+    .catch(() => undefined);
+});
+
+chrome.tabs.onRemoved.addListener((tab) => tabs.closeTab(tab));
+
+host.open();

@@ -48,14 +48,47 @@ pub struct SsoSignIn {
     pub account: String,
 }
 
+/// Longest address kept, in characters.
+pub const MAX_ADDRESS: usize = 2_048;
+
+/// Whether opening this address would run code or read a file: never saved.
+pub fn address_runs_code(raw: &str) -> bool {
+    // Browsers ignore tabs and newlines inside a scheme.
+    let squashed: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    [
+        "javascript:",
+        "data:",
+        "vbscript:",
+        "file:",
+        "blob:",
+        "about:",
+    ]
+    .iter()
+    .any(|scheme| squashed.starts_with(scheme))
+}
+
 /// Longest account kept, in characters.
 pub const MAX_ACCOUNT: usize = 320;
 
-/// Strips control characters, collapses whitespace, enforces 1..=48 characters.
+/// Marks that reorder text: a name must not be able to disguise itself in a
+/// question such as "… wants to join".
+fn reorders(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Strips control and direction characters, collapses whitespace, enforces 1..=48 characters.
 /// Used for vault, folder and computer names.
 pub fn normalize_name(input: &str) -> Option<String> {
     // Controls go first, so a tab or newline joins its neighbours.
-    let visible: String = input.chars().filter(|c| !c.is_control()).collect();
+    let visible: String = input
+        .chars()
+        .filter(|c| !c.is_control() && !reorders(*c))
+        .collect();
     let words: Vec<&str> = visible
         .split(|c: char| c.is_whitespace() || c == '\u{feff}')
         .filter(|word| !word.is_empty())

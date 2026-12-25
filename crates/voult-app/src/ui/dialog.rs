@@ -1,4 +1,6 @@
 //! A modal dialog: scrim, card, focus kept inside, and given back on close.
+//! Wherever it is built, it covers the whole window below the title bar, whose
+//! own controls `dialog_open` lets the screen cover.
 
 use std::rc::Rc;
 
@@ -9,10 +11,22 @@ use gpui_component::FocusTrapElement as _;
 use super::keys::Back;
 use crate::theme::{self, color};
 
+thread_local! {
+    /// Held once by every open dialog: the count needs no bookkeeping when a
+    /// lock drops a view with its dialog.
+    static OPEN: Rc<()> = Rc::new(());
+}
+
+/// Whether anything in the window must not react.
+pub fn dialog_open() -> bool {
+    OPEN.with(|open| Rc::strong_count(open) > 1)
+}
+
 /// Keep one beside the dialog's open state.
 pub struct DialogFocus {
     pub handle: FocusHandle,
     previous: Option<FocusHandle>,
+    _open: Rc<()>,
 }
 
 impl DialogFocus {
@@ -22,7 +36,11 @@ impl DialogFocus {
         let previous = window.focused(cx);
         let handle = cx.focus_handle();
         handle.focus(window, cx);
-        Self { handle, previous }
+        Self {
+            handle,
+            previous,
+            _open: OPEN.with(Rc::clone),
+        }
     }
 
     /// Call when the dialog is taken down.
@@ -34,6 +52,10 @@ impl DialogFocus {
 }
 
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+type Dropped = Box<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
+
+/// The dimming behind a dialog.
+pub const SCRIM: u32 = 0x0000_00A0;
 
 #[derive(IntoElement)]
 pub struct Dialog {
@@ -42,16 +64,20 @@ pub struct Dialog {
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     dismiss: Option<Dismiss>,
+    dropped: Option<Dropped>,
+    priority: usize,
 }
 
 /// `.child(..)` adds to the body, `.action(..)` to the button row.
 pub fn dialog(focus: &DialogFocus, title: impl Into<SharedString>) -> Dialog {
     Dialog {
-        title: title.into(),
+        title: super::shown(title),
         focus: focus.handle.clone(),
         body: Vec::new(),
         actions: Vec::new(),
         dismiss: None,
+        dropped: None,
+        priority: 0,
     }
 }
 
@@ -59,6 +85,18 @@ impl Dialog {
     /// Buttons, safest first.
     pub fn action(mut self, button: impl IntoElement) -> Self {
         self.actions.push(button.into_any_element());
+        self
+    }
+
+    /// Files dropped anywhere on the dialog or its scrim.
+    pub fn on_drop(mut self, f: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static) -> Self {
+        self.dropped = Some(Box::new(f));
+        self
+    }
+
+    /// Higher is above: a request that arrives over a screen's own dialog.
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
         self
     }
 
@@ -76,7 +114,7 @@ impl ParentElement for Dialog {
 }
 
 impl RenderOnce for Dialog {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let card = div()
             .id("dialog")
             .role(Role::Dialog)
@@ -114,15 +152,31 @@ impl RenderOnce for Dialog {
                     .children(self.actions),
             )
             .focus_trap("dialog", &self.focus);
-        div()
+        let scrim = div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
             .p_4()
-            .bg(rgba(0x0000_00A0))
+            .bg(rgba(SCRIM))
             .occlude()
-            .child(card)
+            .when_some(self.dropped, |d, f| {
+                d.on_drop(move |paths: &ExternalPaths, window, cx| f(paths, window, cx))
+            })
+            .child(card);
+        let inset = gpui_component::window_paddings(window);
+        let size = window.viewport_size();
+        let top = inset.top + theme::TITLE_BAR;
+        deferred(
+            anchored().position(point(inset.left, top)).child(
+                div()
+                    .relative()
+                    .w(size.width - inset.left - inset.right)
+                    .h(size.height - top - inset.bottom)
+                    .child(scrim),
+            ),
+        )
+        .with_priority(self.priority)
     }
 }

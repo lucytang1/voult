@@ -1,271 +1,130 @@
-import { useEffect, useState } from "react";
-import {
-  Check,
-  Copy,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Folder as FolderIcon,
-  KeyRound,
-  MousePointerClick,
-  Zap,
-} from "lucide-react";
-import {
-  folderNameFor,
-  ssoItemIdentity,
-  type Folder,
-  type VaultItem,
-} from "@voult/vault-core";
-import { ssoProviderLabel } from "../../lib/messaging";
-import type { LoginMatch } from "../../lib/messaging";
-import { hostOf, openExternal } from "../lib";
-import { ItemIcon } from "./ItemIcon";
+import { useState } from "react";
+import { Copy, ExternalLink, Eye, EyeOff } from "lucide-react";
+import type { Login } from "../../background/protocol.ts";
+import { hostOf, providerLabel, shown } from "../../lib/display.ts";
+import { call, openTab } from "../api.ts";
+import { Tile } from "./Tile.tsx";
 
-/**
- * Right pane: item details from the mockup. Read-only by design — the popup is
- * for retrieving a login, while create/edit/delete stay in the web app.
- * Passwords never render until the user reveals them, and every reveal/copy is
- * an explicit gesture.
- */
 export function ItemDetails({
-  item,
-  folders,
-  matches,
-  copied,
+  login,
+  match,
+  origin,
+  folder,
   onCopy,
-  onFill,
-  busy,
-  version,
+  onError,
 }: {
-  item: VaultItem | null;
-  folders: Folder[];
-  matches: LoginMatch[] | null;
-  copied: string | null;
-  onCopy: (key: string, text: string) => void;
-  onFill: (id: string) => void;
-  busy: boolean;
-  version: number | null;
+  login: Login;
+  /** The same login as ranked for the current page, if it applies there. */
+  match: Login | undefined;
+  origin: string | null;
+  folder: string;
+  onCopy: (value: () => Promise<string>) => void;
+  onError: (error: unknown) => void;
 }) {
-  const [revealed, setRevealed] = useState(false);
+  const [password, setPassword] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const reveal = () => call<{ password: string }>({ popup: "reveal", item: login.item }).then((r) => r.password);
+  const related = match?.rank === "related";
 
-  // Never leave an old password uncovered when the selection changes.
-  useEffect(() => setRevealed(false), [item?.id]);
-
-  if (!item) {
-    return (
-      <section className="details-pane">
-        <div className="details-empty">
-          <span className="details-empty__icon">
-            <MousePointerClick size={22} />
-          </span>
-          <span className="details-empty__title">Select a login</span>
-          <span className="details-empty__sub">
-            Choose a login on the left to see its account, password, and sign-in
-            methods.
-          </span>
-        </div>
-      </section>
-    );
-  }
-
-  const identity = ssoItemIdentity(item, ssoProviderLabel);
-  const account = item.username ?? "";
-  const title = item.site || hostOf(item.origin) || "Login";
-  const folder = folderNameFor(folders, item);
-  const website = item.origin || item.site;
-  const isMatch = (matches ?? []).some((m) => m.id === item.id);
-  const sso = item.sso ?? [];
-  const hasSso = sso.length > 0;
+  const fill = (link: boolean) =>
+    call({ popup: "fill", item: login.item, link }).then(() => window.close(), onError);
 
   return (
-    <section className="details-pane">
-      <header className="details-head">
-        <ItemIcon item={item} />
-        <div className="details-head__body">
-          <h2 className="details-head__title" title={title}>
-            {title}
-          </h2>
-          <div className="details-head__sub">
-            {identity && (
-              <>
-                <span title={identity}>{identity}</span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            <span>{folder}</span>
-          </div>
+    <section className="details" aria-label={shown(login.title)}>
+      <header className="details__head">
+        <Tile title={login.title} />
+        <div className="details__title">
+          <h1 className="ellipsis">{shown(login.title)}</h1>
+          <span className="muted ellipsis">{shown(folder)}</span>
         </div>
-        {website && (
-          <button
-            type="button"
-            className="mini-btn details-head__open"
-            title={`Open ${website}`}
-            aria-label="Open website in a new tab"
-            onClick={() => openExternal(website)}
-          >
-            <ExternalLink size={15} />
-          </button>
-        )}
       </header>
 
-      <div className="details-body">
-        {account && (
+      <div className="details__body">
+        {login.address && (
           <div className="field">
-            <div className="field__label">
-              <KeyRound size={11} aria-hidden="true" />
-              {item.password ? "Site account" : "Account"}
-            </div>
-            <div className="field__box">
-              <span className="field__value" title={account}>
-                {account}
-              </span>
-              <span className="field__actions">
-                <button
-                  type="button"
-                  className={`mini-btn${copied === "username" ? " mini-btn--done" : ""}`}
-                  title="Copy account"
-                  aria-label="Copy account"
-                  onClick={() => onCopy("username", account)}
-                >
-                  {copied === "username" ? <Check size={14} /> : <Copy size={14} />}
-                </button>
-              </span>
-            </div>
+            <span className="field__label">Website</span>
+            <span className="field__value ellipsis">{hostOf(login.address)}</span>
+            <button type="button" className="icon" aria-label="Open website" onClick={() => openTab(login.address)}>
+              <ExternalLink size={16} />
+            </button>
           </div>
         )}
-
-        {item.password ? (
+        {login.username && (
           <div className="field">
-            <div className="field__label">
-              <KeyRound size={11} aria-hidden="true" />
-              Password
-            </div>
-            <div className="field__box">
-              <span className={`field__value field__value--mono${revealed ? "" : " field__value--muted"}`}>
-                {revealed ? item.password : "••••••••••••••"}
-              </span>
-              <span className="field__actions">
-                <button
-                  type="button"
-                  className="mini-btn"
-                  title={revealed ? "Hide password" : "Reveal password"}
-                  aria-label={revealed ? "Hide password" : "Reveal password"}
-                  onClick={() => setRevealed((v) => !v)}
-                >
-                  {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-                <button
-                  type="button"
-                  className={`mini-btn${copied === "password" ? " mini-btn--done" : ""}`}
-                  title="Copy password"
-                  aria-label="Copy password"
-                  onClick={() => onCopy("password", item.password ?? "")}
-                >
-                  {copied === "password" ? <Check size={14} /> : <Copy size={14} />}
-                </button>
-              </span>
-            </div>
+            <span className="field__label">Username</span>
+            <span className="field__value ellipsis">{shown(login.username)}</span>
+            <button type="button" className="icon" aria-label="Copy username" onClick={() => onCopy(async () => login.username)}>
+              <Copy size={16} />
+            </button>
           </div>
+        )}
+        {login.has_password && (
+          <div className="field">
+            <span className="field__label">Password</span>
+            <span className="field__value field__value--secret ellipsis">{password ?? "\u2022".repeat(10)}</span>
+            <button
+              type="button"
+              className="icon"
+              aria-label={password === null ? "Reveal password" : "Hide password"}
+              onClick={() => (password === null ? void reveal().then(setPassword, onError) : setPassword(null))}
+            >
+              {password === null ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+            <button type="button" className="icon" aria-label="Copy password" onClick={() => onCopy(reveal)}>
+              <Copy size={16} />
+            </button>
+          </div>
+        )}
+        {login.sso.map((s) => (
+          <div className="field" key={`${s.provider}:${s.account}`}>
+            <span className="field__label">Sign in with</span>
+            <span className="field__value ellipsis">
+              {providerLabel(s.provider)}
+              {s.account && `, ${shown(s.account)}`}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <footer className="details__foot">
+        {!match ? (
+          <p className="muted">Voult fills a login only on the site it is saved for.</p>
+        ) : asking ? (
+          <div className="ask">
+            <p>
+              Saved for <strong>{hostOf(login.address)}</strong>. Use here?
+              <br />
+              <span className="muted">This page: {origin ? hostOf(origin) : ""}</span>
+            </p>
+            <button type="button" className="button" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+            <button type="button" className="button button--primary" onClick={() => void fill(true)}>
+              Use here
+            </button>
+          </div>
+        ) : login.has_password ? (
+          <button
+            type="button"
+            className="button button--primary button--wide"
+            onClick={() => (related ? setAsking(true) : void fill(false))}
+          >
+            {related ? "Use here?" : "Fill"}
+          </button>
         ) : (
-          <div className="field">
-            <div className="field__label">
-              <KeyRound size={11} aria-hidden="true" />
-              Password
-            </div>
-            <div className="field__box">
-              <span className="field__value field__value--muted">
-                No password stored — this login uses SSO.
-              </span>
-            </div>
-          </div>
+          login.sso.length > 0 && (
+            <button
+              type="button"
+              className="button button--primary button--wide"
+              onClick={() =>
+                void call({ popup: "highlight", provider: login.sso[0].provider }).then(() => window.close(), onError)
+              }
+            >
+              Show the {providerLabel(login.sso[0].provider)} button
+            </button>
+          )
         )}
-
-        {hasSso && (
-          <div className="field">
-            <div className="field__label">
-              <KeyRound size={11} aria-hidden="true" />
-              Sign-in methods
-            </div>
-            <div className="sso-list">
-              {sso.map((method) => (
-                <span key={`${method.provider}:${method.account}`} className="sso-row">
-                  {method.account
-                    ? `${ssoProviderLabel(method.provider)} · ${method.account}`
-                    : `Sign in with ${ssoProviderLabel(method.provider)}`}
-                </span>
-              ))}
-              {!item.password && (
-                <span className="sso-note">
-                  Voult highlights the site's own sign-in button. It never clicks it
-                  for you.
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="details-footer">
-        <div className="action-card">
-          <p className="action-card__title">
-            {isMatch ? "Sign in on this page" : "Login details"}
-          </p>
-          <p className="action-card__sub">
-            {isMatch
-              ? item.password
-                ? "Fill your saved username and password in the active tab."
-                : "Focus the site's own Continue-with button in the active tab."
-              : "Open a tab on this site to fill automatically — Voult only acts on matching origins."}
-          </p>
-          <div className="action-card__row">
-            {item.password ? (
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={busy || !isMatch}
-                onClick={() => onFill(item.id)}
-              >
-                <Zap size={14} />
-                {isMatch ? "Fill login" : "Not this site"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={busy || !isMatch}
-                onClick={() => onFill(item.id)}
-              >
-                <Zap size={14} />
-                {isMatch ? "Show sign-in button" : "Not this site"}
-              </button>
-            )}
-            {item.password ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onCopy("password", item.password ?? "")}
-              >
-                {copied === "password" ? <Check size={14} /> : <Copy size={14} />}
-                Copy password
-              </button>
-            ) : account ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onCopy("username", account)}
-              >
-                {copied === "username" ? <Check size={14} /> : <Copy size={14} />}
-                Copy account
-              </button>
-            ) : null}
-          </div>
-          <div className="action-card__meta">
-            <FolderIcon size={11} aria-hidden="true" />
-            {folder}
-            {version !== null && <> · vault v{version}</>}
-          </div>
-        </div>
-      </div>
+      </footer>
     </section>
   );
 }

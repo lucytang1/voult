@@ -8,6 +8,7 @@ description = "Voult's on-disk storage: encrypted frames and locally sealed keys
 [dependencies]
 voult-core = { path = "../voult-core" }
 rusqlite = { version = "0.44", features = ["bundled"] }
+logger = { path = "../logger" }
 postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 zeroize = { version = "1.9", features = ["derive"] }

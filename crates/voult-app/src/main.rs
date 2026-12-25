@@ -7,6 +7,8 @@ mod daemon;
 mod instance;
 mod items;
 mod prompts;
+mod removed;
+mod sandboxed;
 mod settings;
 mod setup;
 mod shell;

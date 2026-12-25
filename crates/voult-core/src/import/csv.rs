@@ -1,4 +1,4 @@
-//! Chrome and 1Password CSV. Columns are found by header name, so their order
+//! Chrome, 1Password and Voult CSV. Columns are found by header name, so their order
 //! does not matter. Neither product documents translated headers, so only the
 //! English ones are recognised. Other managers use nearly the same names; their
 //! files are refused rather than read with data dropped or misfiled.
@@ -21,13 +21,17 @@ struct Columns {
     tags: Option<usize>,
     kind: Option<usize>,
     vault: Option<usize>,
+    /// The file is Voult's export.
+    own: bool,
+    /// Voult's own; elsewhere such a column is a custom field.
+    folder: Option<usize>,
     /// Columns we do not know; data in them is counted as custom fields.
     other: Vec<usize>,
     count: usize,
 }
 
 impl Columns {
-    fn new(header: &::csv::ByteRecord) -> Self {
+    fn new(header: &::csv::ByteRecord, source: Source) -> Self {
         let mut c = Self {
             title: None,
             urls: Vec::new(),
@@ -39,6 +43,8 @@ impl Columns {
             tags: None,
             kind: None,
             vault: None,
+            own: source == Source::VoultCsv,
+            folder: None,
             other: Vec::new(),
             count: header.len(),
         };
@@ -58,6 +64,7 @@ impl Columns {
                 "tags" => &mut c.tags,
                 "type" => &mut c.kind,
                 "vault" => &mut c.vault,
+                "folder" if source == Source::VoultCsv => &mut c.folder,
                 "favorite" => continue,
                 _ => {
                     c.other.push(i);
@@ -121,6 +128,12 @@ const ONEPASSWORD_ONLY: [&str; 9] = [
     "one-time password",
 ];
 
+/// What Voult's export writes: Chrome's columns, which Chrome reads by name and
+/// so ignores the last two, then what Chrome has no place for.
+const VOULT: [&str; 7] = [
+    "name", "url", "username", "password", "note", "type", "folder",
+];
+
 /// Which product wrote a file with this header row.
 fn source_of(header: &::csv::ByteRecord) -> Option<Source> {
     let has = |name: &str| {
@@ -131,6 +144,8 @@ fn source_of(header: &::csv::ByteRecord) -> Option<Source> {
     let any = |names: &[&str]| names.iter().any(|name| has(name));
     if !(has("username") && has("password")) {
         None
+    } else if header.len() == VOULT.len() && VOULT.iter().all(|name| has(name)) {
+        Some(Source::VoultCsv)
     } else if has("name") && has("url") {
         (!any(&NOT_CHROME)).then_some(Source::ChromeCsv)
     } else if has("title")
@@ -156,6 +171,10 @@ pub(super) fn parse_chrome(bytes: &[u8]) -> Result<Parsed, ImportError> {
     parse(bytes, Source::ChromeCsv)
 }
 
+pub(super) fn parse_voult(bytes: &[u8]) -> Result<Parsed, ImportError> {
+    parse(bytes, Source::VoultCsv)
+}
+
 pub(super) fn parse_onepassword(bytes: &[u8]) -> Result<Parsed, ImportError> {
     parse(bytes, Source::OnePasswordCsv)
 }
@@ -176,7 +195,7 @@ fn parse(bytes: &[u8], source: Source) -> Result<Parsed, ImportError> {
     if !next(&mut record)? || source_of(&record) != Some(source) {
         return Err(ImportError::Unrecognised);
     }
-    let columns = Columns::new(&record);
+    let columns = Columns::new(&record, source);
     let onepassword = source == Source::OnePasswordCsv;
 
     let mut parsed = Parsed::default();
@@ -215,12 +234,13 @@ fn add(parsed: &mut Parsed, row: usize, c: &Columns, fields: &[&str], onepasswor
         password: at(c.password),
         urls: c.urls.iter().flat_map(|&i| at(Some(i)).lines()).collect(),
         notes: at(c.notes),
+        own: c.own,
         tags: at(c.tags)
             .split([',', ';'])
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .collect(),
-        folder: c.vault.map(|i| at(Some(i))),
+        folder: c.vault.or(c.folder).map(|i| at(Some(i))),
         ..Entry::default()
     };
 

@@ -8,3 +8,4 @@ voult.db
 *.tar.gz
 plans
 __pycache__/
+Cargo.lock

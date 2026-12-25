@@ -17,6 +17,9 @@ pub enum Request {
     Status,
     /// Tells the daemon the user is active; feeds the fallback idle timer.
     Activity,
+    /// The app shows the pending prompt in a window that has focus. Without
+    /// this within a second the daemon raises a notification.
+    PromptSeen,
     Quit,
     DismissNotice {
         notice: Notice,
@@ -35,6 +38,9 @@ pub enum Request {
         device_name: String,
         password: Text,
     },
+    /// Only on a computer that was removed: deletes its old vault, so that it can
+    /// make or join one again.
+    StartOver,
     /// The user has saved the file (or confirmed the restore).
     CommitSetup,
     CancelSetup,
@@ -89,6 +95,11 @@ pub enum Request {
         into: ItemId,
         from: ItemId,
     },
+    /// Moves items to a folder, or out of every folder, as one change.
+    MoveItems {
+        items: Vec<ItemId>,
+        folder: Option<FolderId>,
+    },
     SaveFolder {
         folder: Option<FolderId>,
         name: String,
@@ -137,6 +148,8 @@ pub enum Request {
         device_name: String,
         mailbox: bool,
     },
+    /// The other computer shows the same number and Allow was pressed there.
+    ConfirmJoin,
     CancelJoin,
     /// After Allow: checks the master password, then writes the vault.
     FinishJoin {
@@ -144,6 +157,11 @@ pub enum Request {
     },
 
     // -- recovery file
+    /// Would `file` be accepted? Asked before a password is typed: against this
+    /// computer's vault, or, when there is none, against the connected mailbox.
+    CheckRecoveryFile {
+        file: Bytes,
+    },
     PrepareRecoveryFile {
         old: Option<Bytes>,
     },
@@ -152,8 +170,21 @@ pub enum Request {
     TakeBackControl {
         file: Bytes,
         keep: Vec<PrincipalId>,
+        /// Removed computers whose saved data counts again. Refused for a
+        /// recovery file that can only remove.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        history: Vec<PrincipalId>,
         password: Text,
     },
+    /// Who `TakeBackControl` can `keep` and vouch for in `history`. The
+    /// password is needed only on a computer that was removed, whose vault is
+    /// closed.
+    TakeBackChoices {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Text>,
+    },
+    /// The user has seen that "Take back control" was undone.
+    DismissTakeBackUndone,
 
     // -- mailbox
     ConnectMailbox {
@@ -164,6 +195,9 @@ pub enum Request {
         code: Text,
     },
     DisconnectMailbox,
+    /// Gives up the sign-in under way, or dismisses a failed one. A connected
+    /// account stays.
+    CancelSignIn,
     SyncNow,
 
     // -- settings, browsers
@@ -181,17 +215,24 @@ pub enum Request {
     },
 
     // -- import and export. The daemon reads and writes the file itself.
+    /// A `.voult` export is answered with `NeedsRecoveryFile` until the
+    /// recovery file it was made for comes with the request.
     PreviewImport {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<Bytes>,
     },
     CommitImport {
         include_duplicates: bool,
     },
     CancelImport,
+    /// Refused with `Code::Exists` if there is a file at `path`, unless
+    /// `overwrite`: only after the user confirmed replacing it.
     Export {
         path: String,
         kind: ExportKind,
         password: Text,
+        overwrite: bool,
     },
 }
 
@@ -215,9 +256,16 @@ pub enum Reply {
     Password(Text),
     Strength(Strength),
     Devices(Vec<Device>),
+    /// Neither list holds this computer.
+    TakeBackChoices {
+        members: Vec<Device>,
+        removed: Vec<Device>,
+    },
     Settings(Settings),
     Browsers(Vec<Browser>),
     ImportPreview(ImportPreview),
+    /// The chosen file is an encrypted export.
+    NeedsRecoveryFile,
     /// Address to open in the system browser.
     OpenUrl(String),
 }
@@ -240,12 +288,20 @@ pub struct Status {
     /// Only while unlocked: the name is encrypted data.
     pub vault_name: Option<String>,
     pub this_device: Option<PrincipalId>,
+    /// No recovery file works any more: the user has to make a new one.
+    pub recovery_file_lost: bool,
+    /// When the current recovery file was made.
+    pub recovery_made_ms: Option<u64>,
     pub sync: SyncStatus,
     pub join: Option<JoinPrompt>,
     pub joining: Option<Joining>,
     pub browser: Option<BrowserPrompt>,
     /// Notices not dismissed yet.
     pub notices: Vec<Notice>,
+    /// A "Take back control" stopped counting. Kept until
+    /// `DismissTakeBackUndone`, also while locked or removed.
+    #[serde(default)]
+    pub take_back_undone: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +321,22 @@ pub struct SyncStatus {
     pub last_ms: Option<u64>,
     /// Computers connected right now over the local network.
     pub nearby: u32,
+    /// Progress of `ConnectMailbox`.
+    pub signing_in: Option<SigningIn>,
+    /// Until when `AllowNearby` lets other computers find this one.
+    pub joinable_until_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SigningIn {
+    /// Waiting for the browser.
+    Browser,
+    /// Dropbox shows a code that has to be pasted: `MailboxCode`.
+    Code,
+    /// Refused, expired or offline. Cleared by the next `ConnectMailbox`,
+    /// `CancelSignIn` or `DisconnectMailbox`.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,8 +376,10 @@ pub struct JoinPrompt {
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Joining {
     Searching,
+    /// `confirmed` after `ConfirmJoin`, while the other computer is still sending.
     Compare {
         number: String,
+        confirmed: bool,
     },
     /// Allowed; waiting for the master password.
     Password,
@@ -328,15 +402,29 @@ pub enum JoinFailure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserPrompt {
     pub browser: String,
+    /// What the browser calls itself. A claim: nothing checks it.
     pub name: String,
+    /// What the daemon saw itself: the executable of the program that started
+    /// the browser helper, or of the asking program when it is not the helper.
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "notice", rename_all = "snake_case")]
 pub enum Notice {
-    PasswordChangedElsewhere { device_name: String },
-    RecoveryFileReplaced { device_name: String },
-    DeviceAdded { device_name: String },
+    PasswordChangedElsewhere {
+        device_name: String,
+    },
+    /// By another computer. `at_ms` is that computer's clock.
+    RecoveryFileReplaced {
+        device_name: String,
+        #[serde(default)]
+        at_ms: u64,
+    },
+    DeviceAdded {
+        device_name: String,
+    },
     RemovedHere,
 }
 
@@ -393,6 +481,8 @@ pub struct Device {
     pub id: PrincipalId,
     pub name: String,
     pub this: bool,
+    /// When it joined the vault.
+    pub added_ms: u64,
     /// Newest frame seen from it. Shown as "Last synced 3 days ago".
     pub last_seen_ms: Option<u64>,
     pub nearby: bool,

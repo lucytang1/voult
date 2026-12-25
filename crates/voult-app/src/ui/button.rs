@@ -42,6 +42,7 @@ pub struct Button {
     icon: Option<&'static str>,
     icon_only: bool,
     disabled: bool,
+    busy: bool,
     full: bool,
     name: Option<SharedString>,
     focus: Option<FocusHandle>,
@@ -52,11 +53,12 @@ pub struct Button {
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button {
         id: id.into(),
-        label: label.into(),
+        label: super::shown(label),
         kind: Kind::Normal,
         icon: None,
         icon_only: false,
         disabled: false,
+        busy: false,
         full: false,
         name: None,
         focus: None,
@@ -103,6 +105,12 @@ impl Button {
         self.disabled = disabled;
         self
     }
+    /// Its action is running: looks disabled and ignores presses, but keeps
+    /// the keyboard focus it has.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
     /// Stretches to the width of its container.
     pub fn full(mut self) -> Self {
         self.full = true;
@@ -110,7 +118,7 @@ impl Button {
     }
     /// A longer name for screen readers than the visible label.
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
+        self.name = Some(super::shown(name));
         self
     }
     /// To give the button focus from code.
@@ -177,15 +185,16 @@ impl RenderOnce for Button {
             .text_color(color(fg))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .when(self.disabled, |d| d.opacity(0.45))
-            .when(!self.disabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(color(hover)))
-                    .map(|d| match &self.focus {
-                        Some(handle) => d.track_focus(&handle.clone().tab_stop(true)),
-                        None => d.tab_index(0),
-                    })
-                    .focus_visible(focus_ring)
+            .when(self.disabled || self.busy, |d| d.opacity(0.45))
+            .when(!self.disabled && !self.busy, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(color(hover)))
+            })
+            .when(!self.disabled || self.busy, |d| {
+                d.map(|d| match &self.focus {
+                    Some(handle) => d.track_focus(&handle.clone().tab_stop(true)),
+                    None => d.tab_index(0),
+                })
+                .focus_visible(focus_ring)
             })
             .when_some(tooltip, |d, text| {
                 d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
@@ -194,8 +203,9 @@ impl RenderOnce for Button {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(self.icon, |d, name| d.child(icon(name, color(fg))))
             .when(!self.icon_only, |d| d.child(label))
-            .when_some(self.on_click.filter(|_| !self.disabled), |d, f| {
-                d.on_click(move |event, window, cx| f(event, window, cx))
-            })
+            .when_some(
+                self.on_click.filter(|_| !self.disabled && !self.busy),
+                |d, f| d.on_click(move |event, window, cx| f(event, window, cx)),
+            )
     }
 }

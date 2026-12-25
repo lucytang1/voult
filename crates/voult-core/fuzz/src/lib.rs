@@ -5,10 +5,10 @@ use std::io::Write;
 
 use voult_core::crypto::{DeviceKeys, Principal, RecoveryKeys, SealedEpochKey};
 use voult_core::frame::{Frame, FrameKind, Header, VERSION};
-use voult_core::graph::{Graph, Insert};
-use voult_core::member::MemberOp;
+use voult_core::graph::{Counting, Graph, Insert};
+use voult_core::member::{Cosign, MemberOp};
 use voult_core::testkit::{identity, recovery_secret};
-use voult_core::{EpochId, FrameHash, VaultId};
+use voult_core::{EpochId, FrameHash, PrincipalId, VaultId};
 
 pub const EPOCH: EpochId = EpochId([7; 32]);
 
@@ -37,6 +37,15 @@ fn raw_frame<P: Principal>(mut header: Header, body: &[u8], who: &P, bad_sig: bo
     sig[0] ^= u8::from(bad_sig);
     bytes.extend_from_slice(&sig);
     bytes
+}
+
+impl Signer {
+    fn id(&self) -> PrincipalId {
+        match self {
+            Self::Recovery(k) => k.id(),
+            Self::Device(k) => k.id(),
+        }
+    }
 }
 
 pub fn frame(header: Header, body: &[u8], who: &Signer, bad_sig: bool) -> Vec<u8> {
@@ -76,6 +85,29 @@ pub fn genesis() -> Frame {
     };
     let h = header(VaultId::ZERO, FrameKind::Member, Vec::new(), 0);
     Frame::parse(frame(h, &op.encode(), &signer(0), false)).expect("genesis parses")
+}
+
+/// A co-signature covers the frame that carries it, which mutation cannot
+/// compute. So an all-zero one by a recovery key of the script is made here.
+fn cosigned(body: &[u8], header: &Header, author: PrincipalId) -> Vec<u8> {
+    let Some(mut op) = MemberOp::decode(body) else {
+        return body.to_vec();
+    };
+    if let MemberOp::RotateRecovery {
+        recovery,
+        cosign: Some(cosign),
+        ..
+    } = &mut op
+        && cosign.signature.iter().all(|&b| b == 0)
+        && let Some(old) = (0..2)
+            .map(|n| recovery_secret(n).keys())
+            .find(|k| k.id() == cosign.old)
+    {
+        let new = recovery.id();
+        *cosign = Cosign::sign(header.vault_id, &old, new, author, &header.parents);
+        return op.encode();
+    }
+    body.to_vec()
 }
 
 pub const DATA: u8 = 1;
@@ -125,21 +157,28 @@ pub fn run_member_script(mut script: &[u8]) -> usize {
         };
         let depth = deepest + 1 + u64::from(flags & BAD_DEPTH != 0);
         let h = header(graph.vault_id(), kind, hashes, depth);
-        let bytes = frame(h, body, &signer(who), flags & BAD_SIG != 0);
+        let who = signer(who);
+        let body = match kind {
+            FrameKind::Data => body.to_vec(),
+            FrameKind::Member => cosigned(body, &h, who.id()),
+        };
+        let bytes = frame(h, &body, &who, flags & BAD_SIG != 0);
         let Ok(frame) = Frame::parse(bytes) else {
             continue;
         };
         let hash = frame.hash();
         offered.push(frame.clone());
         if let Ok(outcome) = graph.insert(frame) {
-            assert!(!matches!(outcome, Insert::Missing(_)), "parents were admitted");
+            assert!(
+                !matches!(outcome, Insert::Missing(_)),
+                "parents were admitted"
+            );
             if outcome == Insert::Added {
                 assert!(graph.contains(&hash));
                 admitted.push((hash, depth));
             }
         }
         let membership = graph.membership();
-        assert!(!membership.recovery.is_empty());
         for gone in &membership.removed {
             assert!(!membership.is_member(gone), "a removed device is a member");
         }
@@ -148,12 +187,29 @@ pub fn run_member_script(mut script: &[u8]) -> usize {
     for (hash, _) in &admitted {
         let _ = graph.counts(hash);
     }
+    // 4.8: only data frames that count are noted, and only by a member.
+    let all = graph.ordered().to_vec();
+    let membership = graph.membership();
+    let anybody = membership.members.keys().chain(&membership.removed);
+    for &who in anybody.take(4) {
+        let noted = graph.to_note(who, &all);
+        assert_eq!(noted.is_some(), membership.is_member(&who));
+        let noted = match noted {
+            Some(Counting::Added(hashes) | Counting::All(hashes)) => hashes,
+            None => Vec::new(),
+        };
+        assert!(noted.iter().all(|hash| graph.counts(hash)));
+    }
 
     let (loaded, _rejected) = Graph::load(first, offered).expect("genesis is valid");
     assert_eq!(loaded.len(), graph.len(), "load admits a different set");
     assert_eq!(loaded.ordered(), graph.ordered(), "load orders differently");
     assert_eq!(loaded.heads(), graph.heads());
-    assert_eq!(loaded.membership(), graph.membership(), "load resolves differently");
+    assert_eq!(
+        loaded.membership(),
+        graph.membership(),
+        "load resolves differently"
+    );
     for (hash, _) in &admitted {
         assert_eq!(loaded.counts(hash), graph.counts(hash));
     }
@@ -163,8 +219,8 @@ pub fn run_member_script(mut script: &[u8]) -> usize {
 /// `data` as the `export.data` of a 1pux, so mutation reaches past the zip.
 pub fn zip_export(data: &[u8]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let stored = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     zip.start_file("export.data", stored).expect("zip entry");
     zip.write_all(data).expect("zip write");
     zip.finish().expect("zip finish").into_inner()

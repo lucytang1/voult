@@ -39,8 +39,6 @@ pub const SECTION: Pixels = px(15.);
 pub const TITLE: Pixels = px(20.);
 
 pub const CONTROL: Pixels = px(32.);
-#[allow(dead_code)]
-pub const ROW: Pixels = px(36.);
 pub const TALL_ROW: Pixels = px(48.);
 pub const TITLE_BAR: Pixels = px(48.);
 pub const SIDEBAR: Pixels = px(200.);

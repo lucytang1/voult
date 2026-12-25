@@ -15,16 +15,20 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
 sys.dont_write_bytecode = True
 
+import fake_voultd  # noqa: E402
+import test_daemon as daemon_checks  # noqa: E402  (a `test_` name is a test)
 from desktop import Desktop  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,60 +58,200 @@ def atspi(d):
     return Atspi
 
 
+class Skip(Exception):
+    """The test needs a state only the fake daemon can be put in."""
+
+
+def frames(sock):
+    """Length-prefixed messages off a socket, as raw bytes, until it closes."""
+    def exactly(count):
+        data = b""
+        while len(data) < count:
+            piece = sock.recv(count - len(data))
+            if not piece:
+                return None
+            data += piece
+        return data
+
+    while head := exactly(4):
+        body = exactly(struct.unpack("<I", head)[0])
+        if body is None:
+            return
+        yield head + body
+
+
+class Proxy:
+    """Stands where the app looks for the daemon, in front of the real one, and
+    records the requests in the fake's words."""
+
+    def __init__(self, path, upstream):
+        self.log, self.upstream, self.socks = [], upstream, []
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.bind(path)
+        self.listener.listen()
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+                server = socket.socket(socket.AF_UNIX)
+                server.connect(self.upstream)
+            except OSError:
+                return
+            self.socks += [client, server]
+            for source, to, record in ((client, server, True), (server, client, False)):
+                threading.Thread(target=self.pipe, args=(source, to, record), daemon=True).start()
+
+    def pipe(self, source, to, record):
+        try:
+            for frame in frames(source):
+                if record:
+                    body = json.loads(frame[4:]).get("body")
+                    if body:
+                        self.log.append(fake_voultd.safe_args(body))
+                to.sendall(frame)
+        except OSError:
+            pass
+        for s in (source, to):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def close(self):
+        for s in [self.listener, *self.socks]:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+
 class Daemon:
     """The fake (or real) daemon of one test, and its app processes."""
 
     def __init__(self, d, kind, state, args):
-        self.d, self.kind, self.apps = d, kind, []
+        self.d, self.kind, self.apps, self.proxy = d, kind, [], None
         self.run = os.path.join(d.env["XDG_RUNTIME_DIR"], "voult")
         self.out = open(os.path.join(OUT, "daemon.log"), "a")
         if kind == "fake":
             argv = [sys.executable, "-B", os.path.join(HERE, "fake_voultd.py"), "--state", state, *args]
             self.proc = d.spawn(argv, stdout=self.out, stderr=self.out)
-        else:
-            data = os.path.join(d.root, "data-%d" % time.monotonic_ns())
-            self.proc = d.spawn([os.path.join(TARGET, "voultd")], env={"VOULT_DATA_DIR": data},
-                                stdout=self.out, stderr=self.out)
-        d.wait(lambda: self.connectable("daemon.sock"), 10)
-        if kind == "real" and state != "none":
-            self.request({"do": "prepare_vault", "name": "Test", "device_name": "Laptop",
-                          "password": PASSWORD}, timeout=60)
-            self.request({"do": "commit_setup"}, timeout=60)
-            self.request({"do": "save", "item": None, "fields": {
-                "title": {"text": "GitHub"}, "username": {"text": "sam@example.com"}}})
+            d.wait(lambda: self.connectable("daemon.sock"), 10)
+            return
+        count = int(args[1]) if args[:1] == ["--items"] else None
+        if args and count is None:
+            raise Skip(args[0])
+        root = tempfile.mkdtemp(prefix="real-", dir=d.root)
+        self.data = os.path.join(root, "data")
+        real = os.path.join(root, "voult", "daemon.sock")
+        # The daemon's own windows would connect around the proxy, and a request
+        # ends when its window does: a window that only waits.
+        window = os.path.join(root, "window")
+        with open(window, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 60\n")
+        os.chmod(window, 0o700)
+        # A runtime directory of its own: the app's socket is the proxy's.
+        self.proc = d.spawn(
+            [os.path.join(TARGET, "voultd")], stdout=self.out, stderr=self.out,
+            env={"XDG_RUNTIME_DIR": root, "VOULT_DATA_DIR": self.data, "VOULT_TRAY": "/bin/true", "VOULT_APP": window,
+                 "WAYLAND_DISPLAY": os.path.join(d.env["XDG_RUNTIME_DIR"], "vd-0")})
+        d.wait(lambda: os.path.exists(real) and self.connectable(real), 10)
+        os.makedirs(self.run, mode=0o700, exist_ok=True)
+        self.proxy = Proxy(os.path.join(self.run, "daemon.sock"), real)
+        self.direct = real
+        if state != "none":
+            self.seed(count)
             if state == "locked":
                 self.request({"do": "lock"})
+
+    def seed(self, count):
+        """The fake's invented vault, written through the real daemon."""
+        vault = fake_voultd.Vault(count)
+        with Connection(self.direct) as c:
+            # One connection: setup belongs to the one that began it.
+            c.request({"do": "prepare_vault", "name": vault.name, "device_name": "Laptop",
+                       "password": PASSWORD})
+            c.request({"do": "commit_setup"})
+            made = {f["name"] for f in c.request({"do": "list"})["folders"]}
+            for folder in vault.folders:
+                if folder["name"] not in made:  # a new vault has "Personal"
+                    c.request({"do": "save_folder", "folder": None, "name": folder["name"]})
+            names = {f["name"]: f["id"] for f in c.request({"do": "list"})["folders"]}
+            folders = {f["id"]: names[f["name"]] for f in vault.folders}
+            trashed = []
+            for item in vault.items.values():
+                passwords = [p for p, _, device in reversed(item["history"].get("password", []))]
+                fields = {"title": {"text": item["title"]}}
+                if item["kind"] == "note":
+                    fields["type"] = {"text": "note"}
+                if item["username"]:
+                    fields["username"] = {"text": item["username"]}
+                if item["urls"]:
+                    fields["urls"] = {"urls": item["urls"]}
+                if item["sso"]:
+                    fields["sso"] = {"sso": item["sso"]}
+                if item["notes"]:
+                    fields["notes"] = {"text": item["notes"]}
+                if item["folder"]:
+                    fields["folder"] = {"folder": folders[item["folder"]]}
+                if passwords:
+                    fields["password"] = {"text": passwords[0]}
+                saved = c.request({"do": "save", "item": None, "fields": fields})
+                for password in passwords[1:]:
+                    c.request({"do": "save", "item": saved,
+                               "fields": {"password": {"text": password}}})
+                if item["trashed"]:
+                    trashed.append(saved)
+            if trashed:
+                c.request({"do": "trash", "items": trashed})
+
+    def recovery_pdf(self):
+        """A recovery file this locked daemon accepts. A real one checks it as
+        soon as it is chosen, so it is made through it; leaves it locked."""
+        if self.kind != "real":
+            return b"%PDF VOULT-RECOVERY-V2"
+        self.request({"do": "unlock", "password": PASSWORD})
+        with Connection(self.direct) as c:  # the one that asked commits it
+            made = c.request({"do": "prepare_recovery_file", "old": None})
+            c.request({"do": "commit_recovery_file"})
+        self.request({"do": "lock"})
+        return bytes(made["file"])
+
+    def approve_browser(self, name="Chrome"):
+        """As the extension asking and the user allowing it."""
+        with Connection(self.direct, role="browser") as c:
+            c.send({"id": 1, "body": {"do": "connect", "secret": "s" * 43, "browser": name}})
+            next(c.stream)  # needs approval
+            prompt = self.request({"do": "status"})["browser"]
+            self.request({"do": "answer_browser", "browser": prompt["browser"], "allow": True})
 
     def connectable(self, name):
         with socket.socket(socket.AF_UNIX) as s:
             return s.connect_ex(os.path.join(self.run, name)) == 0
 
-    def request(self, body, timeout=20):
-        """One request on a connection of its own, as any app-role client."""
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(timeout)
-            s.connect(os.path.join(self.run, "daemon.sock"))
-
-            def send(message):
-                data = json.dumps(message).encode()
-                s.sendall(struct.pack("<I", len(data)) + data)
-
-            def receive():
-                head = s.recv(4, socket.MSG_WAITALL)
-                return json.loads(s.recv(struct.unpack("<I", head)[0], socket.MSG_WAITALL))
-
-            send({"protocol": 1, "role": "app"})
-            receive()
-            send({"id": 1, "body": body})
-            result = receive()["reply"]["result"]
-            if "Err" in result:
-                raise RuntimeError("%s: %s" % (body["do"], result["Err"]["code"]))
-            return result["Ok"].get("with")
+    def request(self, *bodies, timeout=20):
+        """Requests on a connection of their own, as any app-role client. Returns
+        the last answer."""
+        path = self.direct if self.kind == "real" else os.path.join(self.run, "daemon.sock")
+        with Connection(path, timeout) as c:
+            for body in bodies:
+                answer = c.request(body)
+            return answer
 
     def state(self):
         return self.request({"do": "status"})["state"]
 
     def control(self, cmd, **fields):
+        if self.kind == "real":
+            if cmd == "log":
+                return {"log": self.proxy.log}
+            if cmd == "lock":
+                return self.request({"do": "lock"})
+            if cmd == "unlock":
+                return self.request({"do": "unlock", "password": PASSWORD})
+            raise Skip(cmd)
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(os.path.join(self.run, "fake.sock"))
             with s.makefile("rw") as f:
@@ -121,6 +265,8 @@ class Daemon:
     def app(self, *args, title="^Voult$", **env):
         log = open(os.path.join(OUT, "app.log"), "a")
         stdout = subprocess.PIPE if args else log
+        # A lost daemon must not be replaced by a real one next to the app.
+        env = {"VOULT_DAEMON": os.path.join(self.d.root, "no-voultd"), **env}
         p = self.d.spawn([APP, *args], env=env, stdout=stdout, stderr=log)
         self.apps.append(p)
         self.d.wait_window(title, 30, focused=True)
@@ -131,7 +277,38 @@ class Daemon:
         for p in [*self.apps, self.proc]:
             if p.poll() is None:
                 p.terminate()
-                p.wait(5)
+                p.wait(10)
+        if self.proxy:
+            self.proxy.close()
+
+
+class Connection:
+    """One app-role connection, spoken by hand."""
+
+    def __init__(self, path, timeout=60, role="app"):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(timeout)
+        self.sock.connect(path)
+        self.stream = frames(self.sock)
+        self.send({"protocol": 1, "role": role})
+        next(self.stream)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sock.close()
+
+    def send(self, message):
+        data = json.dumps(message).encode()
+        self.sock.sendall(struct.pack("<I", len(data)) + data)
+
+    def request(self, body):
+        self.send({"id": 1, "body": body})
+        result = json.loads(next(self.stream)[4:])["reply"]["result"]
+        if "Err" in result:
+            raise RuntimeError("%s: %s" % (body["do"], result["Err"]["code"]))
+        return result["Ok"].get("with")
 
 
 # -- accessibility -------------------------------------------------------
@@ -156,9 +333,13 @@ def nodes(d):
     desktop.clear_cache()
     for i in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(i)
-        if app and "voult" in (app.get_name() or "").lower():
-            app.clear_cache()
-            walk(app)
+        pid = getattr(d, "app_pid", None)  # with two apps, the one being driven
+        try:
+            if app and "voult" in (app.get_name() or "").lower() and pid in (None, app.get_process_id()):
+                app.clear_cache()
+                walk(app)
+        except Exception:  # an application that just ended
+            pass
     return found
 
 
@@ -184,8 +365,9 @@ def click(d, name, role=None, window="Voult"):
     rect = node.get_component_iface().get_extents(atspi(d).CoordType.WINDOW)
     # AT-SPI counts from the surface, which includes the shadow when not maximised.
     w = d.eval("(() => { const r = global.get_window_actors().map(a => a.meta_window)"
-               ".find(w => w.get_title() === %s).get_buffer_rect();"
-               "return {x: r.x, y: r.y}; })()" % json.dumps(window))
+               ".find(w => w.get_title() === %s && (%s === null || w.get_pid() === %s))"
+               ".get_buffer_rect(); return {x: r.x, y: r.y}; })()"
+               % (json.dumps(window), *[json.dumps(getattr(d, "app_pid", None))] * 2))
     d.click(w["x"] + rect.x + rect.width // 2, w["y"] + rect.y + rect.height // 2)
 
 
@@ -286,7 +468,7 @@ def test_lock(d, run):
     """Ctrl+L and a lock from elsewhere drop every piece of vault content."""
     daemon = run("unlocked")
     daemon.app()
-    wait_node(d, "All items, 39" if daemon.kind == "fake" else "All items, 1")
+    wait_node(d, "All items, 39")
     d.key("ctrl+l")
     wait_node(d, "Master password")
     assert daemon.state() == "locked"
@@ -374,25 +556,157 @@ def test_recovery(d, run):
             f.write(text)
     click(d, "Use recovery file", "button")
     wait_node(d, "Choose file…", "button")
+    # A replaced file no longer opens anything: not "the one you set up with".
+    wait_node(d, "Choose your newest recovery file, or drop it on this window.")
     d.screenshot(OUT + "/recovery-choose.png")
-    for path, password in ((bad, "first new one"), (good, "second new one")):
+    for path in (bad, good):
         d.key("Return")  # "Choose file…" has focus
         choose_file(d, path)
-        wait_node(d, "New master password")
-        d.type(password)
-        d.key("Return")
-        d.type(password)
-        d.screenshot(OUT + "/recovery-password.png")
-        d.key("Return")
         if path == bad:
+            # Refused as chosen, before any password is asked for.
             wait_node(d, "That is not the recovery file for this vault.")
-            assert daemon.state() == "locked"
+            assert not find(d, "New master password") and daemon.state() == "locked"
+    wait_node(d, "New master password")
+    d.type("second new one")
+    d.key("Return")
+    d.type("second new one")
+    d.screenshot(OUT + "/recovery-password.png")
+    d.key("Return")
     wait_node(d, "Lock", "button")
     d.key("ctrl+l")
     wait_node(d, "Master password")
     d.type("second new one")
     d.key("Return")
     d.wait(lambda: daemon.state() == "unlocked")
+
+
+def test_hidden_prompt(d, run):
+    """A question raised while Voult is behind another window is announced, by
+    the daemon, which the app tells when the question is in front of the user."""
+    daemon = run("unlocked")
+    daemon.app()
+
+    def announced():
+        return d.eval("Main.messageTray.getSources().flatMap(s => s.notifications)"
+                      ".some(n => n.title === 'Voult is waiting')")
+
+    def activate(match):
+        d.eval("global.get_window_actors().map(a => a.meta_window)"
+               ".find(w => %s).activate(global.get_current_time()); true" % match)
+
+    def ask(secret):
+        browser = Connection(daemon.direct, role="browser")
+        browser.send({"id": 1, "body": {"do": "connect", "secret": secret * 43, "browser": "Chrome"}})
+        next(browser.stream)  # needs approval
+        return browser
+
+    if daemon.kind == "fake":
+        daemon.control("browser")
+    else:
+        browsers = [ask("s")]
+    wait_node(d, "Don't allow", "button")
+    time.sleep(1.8)
+    if daemon.kind == "fake":
+        assert daemon.seen("prompt_seen"), "a focused window did not say so"
+    else:
+        assert not announced(), "a question in front of the user was announced"
+    click(d, "Don't allow", "button")
+    gone(d, "Don't allow")
+
+    front = d.spawn([sys.executable, "-c", daemon_checks.WINDOW, "front"], stderr=subprocess.DEVNULL)
+    d.wait_window("front", focused=True)
+    before = len(daemon.seen("prompt_seen"))
+    if daemon.kind == "fake":
+        daemon.control("browser")
+        time.sleep(1.8)
+        assert len(daemon.seen("prompt_seen")) == before, "a hidden window claimed to be seen"
+    else:
+        browsers.append(ask("t"))
+        d.wait(announced, 4)
+        d.screenshot(OUT + "/hidden-prompt.png")
+    activate("w.title === 'Voult'")
+    if daemon.kind == "fake":
+        d.wait(lambda: len(daemon.seen("prompt_seen")) > before, 5)
+    else:
+        d.wait(lambda: not announced(), 5)
+        # What the daemon saw, apart from what was claimed.
+        wait_node(d, "Allow a browser to use Voult?")
+        program = "The program asking is " + os.path.realpath(sys.executable)
+        assert program in names(d), sorted(names(d))
+    front.terminate()
+
+
+def session_pid(d, program):
+    """The private session's own process for `program`, never anyone else's."""
+    mine = ("XDG_RUNTIME_DIR=" + d.env["XDG_RUNTIME_DIR"]).encode()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                if not f.read().split(b"\0")[0].endswith(program.encode()):
+                    continue
+            with open("/proc/%s/environ" % pid, "rb") as f:
+                if mine in f.read().split(b"\0"):
+                    return int(pid)
+        except OSError:
+            continue
+    raise AssertionError("no %s in the private session" % program)
+
+
+def test_chooser_left_open(d, run):
+    """A file chooser that never answers: the form stays usable, a second try
+    works, and what the first one says later changes nothing."""
+    daemon = run("locked", fake=True)
+    daemon.app()
+    good = os.path.join(d.root, "good.pdf")
+    with open(good, "w") as f:
+        f.write("%PDF VOULT-RECOVERY-V2")
+
+    def choosers():
+        return [w for w in d.windows() if w["title"] == "Open File"]
+
+    def choose():
+        click(d, "Choose file…", "button")
+        time.sleep(1.0)
+
+    click(d, "Use recovery file", "button")
+    choose()
+    d.wait_window("Open File", 30)
+    d.key("Escape")
+    d.wait(lambda: not choosers(), 10)
+    # The portal the app talks to. The chooser itself is Nautilus, which quits
+    # when idle: stopping that would lose the requests instead of holding them.
+    portal = session_pid(d, "/xdg-desktop-portal")
+    os.kill(portal, signal.SIGSTOP)
+    try:
+        choose()  # nothing appears, and nothing comes back
+        assert not choosers()
+        click(d, "Back", "button")
+        wait_node(d, "Master password")
+        click(d, "Use recovery file", "button")
+        choose()
+        choose()  # a second try from the same step
+        time.sleep(12)  # past Nautilus's idle exit, so it starts afresh
+    finally:
+        os.kill(portal, signal.SIGCONT)
+    d.wait(lambda: len(choosers()) == 3, 30)
+    time.sleep(1.5)
+    # All three open late, and which belongs to which attempt cannot be seen.
+    # Answer each in turn: only the attempt the form still waits for is read.
+    for left in (2, 1, 0):
+        top = choosers()[-1]
+        if not top["focused"]:
+            d.click(top["x"] + 90, top["y"] + 22)  # the chooser's title
+            time.sleep(0.5)
+        d.type(good)
+        time.sleep(1.0)
+        d.key("Return")
+        time.sleep(1.0)
+        if len(choosers()) > left:
+            d.key("Return")
+        d.wait(lambda: len(choosers()) == left, 10)
+        time.sleep(1.0)
+    wait_node(d, "New master password")
+    assert len(daemon.seen("check_recovery_file")) == 1, "a late answer was read"
 
 
 def test_unlock_window(d, run):
@@ -441,7 +755,7 @@ def test_browser_prompt(d, run):
     app = daemon.app("--prompt", title="Voult request")
     d.type(PASSWORD)
     d.key("Return")
-    wait_node(d, "Allow Chromium to use Voult?")
+    wait_node(d, "Allow a browser to use Voult?")
     d.screenshot(OUT + "/browser.png")
     time.sleep(0.6)
     # Don't allow, then Allow.
@@ -460,7 +774,7 @@ def test_prompt_dialog(d, run):
     daemon.control("join")
     wait_node(d, "MacBook wants to join")
     d.screenshot(OUT + "/join-dialog.png")
-    time.sleep(0.6)
+    time.sleep(0.9)  # Allow arms half a second after the window has focus
     click(d, "Allow", "button")
     gone(d, "MacBook wants to join")
     assert daemon.seen("answer_join") == [{"do": "answer_join", "allow": True}]
@@ -571,6 +885,28 @@ def test_long_name(d, run):
     assert app.wait(10) == 0
 
 
+def test_bidi(d, run):
+    """Direction overrides in a stored title or username do not reorder what
+    Voult shows; the stored value is left as it was."""
+    daemon = run("unlocked")
+    daemon.app()
+    title, username = "Invoice \u202egpj.exe", "\u2067sam\u200f@example.com"
+    item = daemon.request({"do": "save", "item": None,
+                           "fields": {"title": {"text": title}, "username": {"text": username}}})
+    d.type("Invoice")
+    wait_node(d, "Invoice gpj.exe, sam@example.com")
+    d.key("Down")
+    d.key("Return")
+    wait_node(d, "Edit", "button")
+    marks = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u061c"
+    shown = [found[1] for found in nodes(d)]
+    assert any("Invoice gpj.exe" in n for n in shown), shown
+    assert not [n for n in shown if set(n) & set(marks)], shown
+    d.screenshot(OUT + "/bidi.png")
+    kept = daemon.request({"do": "item", "item": item})
+    assert title in json.dumps(kept, ensure_ascii=False), kept
+
+
 def test_prompt_expired(d, run):
     """Answering a request that just expired closes the window."""
     daemon = run("unlocked", "--join-prompt", fake=True)
@@ -608,7 +944,9 @@ def test_secret_scroll(d, run):
     d.type("a" * 90)
     d.key("ctrl+a")
     d.type("xyz")
-    assert field_pixels(d, OUT + "/short-again.png") == fresh
+    # A loaded software renderer can be seconds behind after that many keys.
+    time.sleep(2)
+    d.wait(lambda: field_pixels(d, OUT + "/short-again.png") == fresh, 10)
 
 
 def test_escape(d, run):
@@ -627,6 +965,7 @@ def test_escape(d, run):
 def test_one_chooser(d, run):
     """Pressing "Choose file" twice opens one file chooser; Esc keeps a typed password."""
     daemon = run("locked")
+    data = daemon.recovery_pdf()  # before the window, which closes on an unlock
     app = daemon.app("--unlock", title="Unlock Voult")
     click(d, "Use recovery file", "button", window="Unlock Voult")
     wait_node(d, "Choose file\u2026", "button")
@@ -636,8 +975,8 @@ def test_one_chooser(d, run):
     time.sleep(1.5)
     assert [w["title"] for w in d.windows()].count("Open File") == 1, d.windows()
     path = os.path.join(d.root, "recovery.pdf")
-    with open(path, "w") as f:
-        f.write("%PDF VOULT-RECOVERY-V2")
+    with open(path, "wb") as f:
+        f.write(data)
     choose_file(d, path)
     wait_node(d, "New master password")
     d.type("half typed")
@@ -664,10 +1003,6 @@ def test_list_states(d, run):
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
 
 
-class Skip(Exception):
-    pass
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--daemon", choices=["fake", "real"], default="fake")
@@ -686,7 +1021,7 @@ def main():
 
             def run(state, *extra, fake=False):
                 if fake and args.daemon != "fake":
-                    raise Skip
+                    raise Skip("asked for")
                 shutil.rmtree(os.path.join(d.env["XDG_RUNTIME_DIR"], "voult"), ignore_errors=True)
                 daemons.append(Daemon(d, args.daemon, state, list(extra)))
                 return daemons[-1]
@@ -694,8 +1029,8 @@ def main():
             try:
                 TESTS[name](d, run)
                 print("PASS", name, flush=True)
-            except Skip:
-                print("SKIP", name, "(needs the fake daemon)")
+            except Skip as reason:
+                print("SKIP", name, "(needs the fake daemon: %s)" % reason, flush=True)
             except Exception:
                 failed.append(name)
                 print("FAIL", name)

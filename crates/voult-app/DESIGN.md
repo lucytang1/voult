@@ -49,7 +49,12 @@ Plain and short, sentence case. Buttons say what happens ("Move to Trash", "Remo
 - Every icon-only control has a tooltip and a name for screen readers. Every action is reachable by keyboard; dialogs trap focus and give it back.
 - Lists update in place when `VaultChanged` arrives: selection, scroll position and unsaved edits survive.
 - Setup: 1 name the vault and computer (sensible defaults filled in), choose the master password twice with a strength line, 2 save the recovery file (Continue stays off until it is saved), 3 done, with the browser extension and Drive/Dropbox offered as optional next steps. Closing before step 2 is finished leaves nothing behind, and says so.
-- File choices use the desktop portal through GPUI. Recovery files are also accepted by drag and drop.
+- File choices use the desktop portal through GPUI. Recovery files are also accepted by drag and drop. A chooser may never answer: it does not make a form busy, choosing again drops the old request with its late answer, and Cancel or Back stay usable. GPUI reports a chooser that failed as cancelled.
+- A recovery file is checked (`CheckRecoveryFile`) as soon as it is chosen, before any password is asked.
+- "Take back control" lists members to keep and removed computers to count again, nothing ticked. It asks for the computer's master password, not a new one; a removed computer asks for it before it can list them.
+- A warning about the vault (the file replaced by somebody else, "Take back control" undone) leads to Devices and the export. A replacement also shows Devices by itself, unless something typed or a dialog is open.
+- Text that came from a vault, a browser or another computer is shown without bidirectional control characters (`voult_proto::shown`); the stored value, copy and revealed secrets and notes are as they are.
+- Toasts are a polite live region, so screen readers say "Copied".
 
 ## 6. Tests
 

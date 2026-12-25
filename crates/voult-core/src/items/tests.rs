@@ -59,6 +59,12 @@ fn normalize_name_keeps_capitals() {
 }
 
 #[test]
+fn normalize_name_strips_characters_that_reorder_text() {
+    let hidden = "a\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}b";
+    assert_eq!(normalize_name(hidden).as_deref(), Some("ab"));
+}
+
+#[test]
 fn normalize_name_collapses_whitespace_and_strips_controls() {
     assert_eq!(
         normalize_name("  My   Folder  ").as_deref(),

@@ -1,0 +1,23 @@
+[Unit]
+Description=Voult password manager daemon
+Documentation=man:voultd(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+# A daemon that the app started first holds the lock: stop retrying soon.
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+ExecStart=/usr/bin/voultd
+Restart=on-failure
+RestartSec=5
+# On SIGTERM voultd finishes the request it is in, locks and exits (it gives
+# itself 20 s). Leave room before systemd would force it.
+TimeoutStopSec=60
+# Stop only the daemon: an app window with unsaved text stays open, and the tray
+# leaves by itself when the daemon is gone.
+KillMode=process
+LimitCORE=0
+
+[Install]
+WantedBy=graphical-session.target

@@ -284,6 +284,7 @@ mod tests {
                     state,
                     last_ms: Some(1_000_000_000 - ago_min * 60_000),
                     nearby: 0,
+                    ..Default::default()
                 },
                 1_000_000_000,
             )

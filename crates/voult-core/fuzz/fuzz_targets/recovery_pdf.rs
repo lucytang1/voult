@@ -6,7 +6,9 @@ fn check(bytes: &[u8]) {
     let Ok(file) = parse(bytes) else {
         return;
     };
-    let back = parse(&build(&file, None, 0)).ok().expect("a rebuilt file reads");
+    let back = parse(&build(&file, None, 0))
+        .ok()
+        .expect("a rebuilt file reads");
     assert!(back.vault_id == file.vault_id && back.secret.expose() == file.secret.expose());
 }
 

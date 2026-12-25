@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+#COMMON#
+
+# A daemon left running would go on holding keys with its program gone. An
+# upgrade is handled by the new postinst, after the new files are in place.
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    stop_helpers
+    for pid in $(pids_of voultd); do
+        stop_daemon "$pid" || true
+    done
+fi
+exit 0

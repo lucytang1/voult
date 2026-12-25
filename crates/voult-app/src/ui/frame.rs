@@ -18,6 +18,7 @@ pub fn corners(window: &Window, cx: &App) -> Corners<Pixels> {
 /// The root element of every window. Add the title bar and the body.
 pub fn frame(window: &mut Window, cx: &mut App) -> Div {
     let radii = corners(window, cx);
+    super::widgets::new_frame();
     div()
         .relative()
         .flex()

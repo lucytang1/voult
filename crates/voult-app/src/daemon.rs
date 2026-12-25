@@ -136,6 +136,13 @@ pub fn request(cx: &mut App, request: Request) -> Task<Result<Reply, Error>> {
     })
 }
 
+/// The user turned to Voult: told at once, because the daemon looks for what
+/// another computer left (a request to join) when it hears of it.
+pub fn focused(cx: &mut App) {
+    session(cx).update(cx, |s, _| s.last_activity = None);
+    activity(cx);
+}
+
 /// Call on real input; reaches the daemon at most once a minute.
 pub fn activity(cx: &mut App) {
     let due = session(cx).update(cx, |s, _| {
@@ -177,6 +184,14 @@ impl Session {
             status.notices.retain(|n| n != &notice);
         }
         self.call(Request::DismissNotice { notice }, cx, |_, _, _| {});
+        cx.notify();
+    }
+
+    pub fn dismiss_take_back_undone(&mut self, cx: &mut Context<Self>) {
+        if let Some(status) = &mut self.status {
+            status.take_back_undone = false;
+        }
+        self.call(Request::DismissTakeBackUndone, cx, |_, _, _| {});
         cx.notify();
     }
 
@@ -268,11 +283,13 @@ impl Session {
                 Event::BrowserRequest(prompt) => status.browser = Some(prompt.clone()),
                 Event::BrowserApproved | Event::BrowserRequestGone => status.browser = None,
                 Event::Joining { progress } => status.joining = progress.clone(),
+                Event::RecoveryFileLost { lost } => status.recovery_file_lost = *lost,
                 Event::Notice(notice) => {
                     if !status.notices.contains(notice) {
                         status.notices.push(notice.clone());
                     }
                 }
+                Event::TakeBackUndone => status.take_back_undone = true,
                 Event::VaultChanged | Event::Locked => {}
             }
         }
@@ -375,10 +392,13 @@ fn connection(to_app: async_mpsc::UnboundedSender<Incoming>, start: &AtomicBool)
     let mut down_since = Instant::now();
     let mut pause = Duration::from_millis(50);
     let mut reported = false;
+    // Set while a daemon we were asked to start is not yet answering.
+    let mut started: Option<Arc<AtomicBool>> = None;
     let report = |incoming| to_app.unbounded_send(incoming).is_ok();
     loop {
         match client::connect(Role::App) {
             Ok(mut stream) => {
+                started = None;
                 let (out, requests) = mpsc::channel::<Envelope<Request>>();
                 let Ok(mut writer) = stream.try_clone() else {
                     return;
@@ -419,10 +439,16 @@ fn connection(to_app: async_mpsc::UnboundedSender<Incoming>, start: &AtomicBool)
             }
             Err(error) => {
                 if start.swap(false, Ordering::SeqCst) {
-                    start_daemon();
+                    started = Some(start_daemon());
                     down_since = Instant::now();
                     pause = Duration::from_millis(50);
                     reported = false;
+                } else if started.as_ref().is_some_and(|x| x.load(Ordering::SeqCst))
+                    && down_since.elapsed() < START_TIMEOUT
+                {
+                    // It gave up, for example because the one before it was
+                    // still quitting and held the lock.
+                    started = Some(start_daemon());
                 }
                 let why = match error {
                     FrameError::Io(_) => "Start it to get to your passwords.",
@@ -441,12 +467,14 @@ fn connection(to_app: async_mpsc::UnboundedSender<Incoming>, start: &AtomicBool)
     }
 }
 
-/// Starts `VOULT_DAEMON`, or the `voultd` next to this binary, detached.
-fn start_daemon() {
+/// Starts `VOULT_DAEMON`, or the `voultd` next to this binary, detached. The
+/// flag turns true if that process ends.
+fn start_daemon() -> Arc<AtomicBool> {
+    let exited = Arc::new(AtomicBool::new(false));
     let path = std::env::var_os("VOULT_DAEMON")
         .map(Into::into)
         .or_else(|| Some(std::env::current_exe().ok()?.with_file_name("voultd")));
-    let Some(path) = path else { return };
+    let Some(path) = path else { return exited };
     let spawned: io::Result<_> = Command::new(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -457,11 +485,16 @@ fn start_daemon() {
         Ok(mut child) => {
             LOG.log("started the daemon", Metadata::new());
             // Reaped if it exits, for example because one was already running.
-            std::thread::spawn(move || child.wait());
+            let exited = exited.clone();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                exited.store(true, Ordering::SeqCst);
+            });
         }
         Err(error) => LOG.error(
             format_args!("cannot start the daemon: {error}"),
             Metadata::new(),
         ),
     }
+    exited
 }

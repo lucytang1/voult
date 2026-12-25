@@ -3,7 +3,7 @@
 //! Methods that write return the new frames. The caller must store them before
 //! telling anyone the change succeeded, and reload from storage if that fails.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::crypto::{
     CryptoError, DeviceKeys, DevicePubs, EpochKey, PasswordRecord, Principal, RecoveryKeys,
@@ -14,7 +14,7 @@ use crate::frame::{Frame, FrameError, FrameKind, Header, MAX_PARENTS, VERSION};
 use crate::graph::{Graph, Insert, Reject};
 use crate::ids::{EpochId, FolderId, FrameHash, PrincipalId, VaultId};
 use crate::items::{DEFAULT_FOLDER_NAME, DEFAULT_VAULT_NAME, normalize_name};
-use crate::member::{Cosign, MemberOp, Membership};
+use crate::member::{Cosign, MAX_KEEP, MemberOp, Membership};
 use crate::ops::{self, Op, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +33,8 @@ pub enum VaultError {
     UnknownDevice,
     #[error("that computer was removed and cannot come back under the same identity")]
     DeviceRemoved,
+    #[error("this file cannot take back control")]
+    CannotTakeBack,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }
@@ -129,6 +131,18 @@ impl Draft {
     /// Builds on every head, so the new frames have seen everything here.
     /// `signer` writes merge frames if there are more heads than one frame takes.
     fn new(graph: &Graph, signer: &impl Principal, now_ms: u64) -> Result<Self, VaultError> {
+        // An empty `Share` is the one frame that needs no key and says nothing.
+        let merge = MemberOp::Share { sealed: Vec::new() };
+        Self::merging(graph, signer, &merge, now_ms)
+    }
+
+    /// [`Draft::new`] with the operation merge frames carry.
+    fn merging(
+        graph: &Graph,
+        signer: &impl Principal,
+        merge: &MemberOp,
+        now_ms: u64,
+    ) -> Result<Self, VaultError> {
         let mut parents: Vec<(FrameHash, u64)> = graph
             .heads()
             .iter()
@@ -136,7 +150,7 @@ impl Draft {
             .collect();
         parents.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         if parents.len() > MAX_PARENTS {
-            cover_members_first(graph, &mut parents);
+            graph.cover_members_first(&mut parents, signer.id());
         }
         let mut draft = Self {
             vault_id: graph.vault_id(),
@@ -146,8 +160,7 @@ impl Draft {
         };
         while draft.parents.len() > MAX_PARENTS {
             let rest = draft.parents.split_off(MAX_PARENTS);
-            // An empty `Share` is the one frame that needs no key and says nothing.
-            draft.member(&MemberOp::Share { sealed: Vec::new() }, signer)?;
+            draft.member(merge, signer)?;
             draft.parents.extend(rest);
         }
         Ok(draft)
@@ -259,31 +272,6 @@ impl Draft {
     }
 }
 
-/// A merge frame is judged by what its parents have seen, and the signer may be
-/// unknown to heads written on a stale branch. So the heads that between them
-/// follow every member frame go first: a merge frame naming those has the same
-/// view as this computer.
-fn cover_members_first(graph: &Graph, heads: &mut [(FrameHash, u64)]) {
-    let is_member = |hash: &&FrameHash| {
-        let frame = graph.get(hash);
-        frame.is_some_and(|f| f.header().kind == FrameKind::Member)
-    };
-    let follows =
-        |head: FrameHash, member: &FrameHash| head == *member || graph.is_ancestor(member, &head);
-    let mut chosen = 0;
-    // Newest first: a head that follows one member frame follows its ancestors.
-    for member in graph.ordered().iter().rev().filter(is_member) {
-        let (first, rest) = heads.split_at_mut(chosen);
-        if first.iter().any(|h| follows(h.0, member)) {
-            continue;
-        }
-        if let Some(at) = rest.iter().position(|h| follows(h.0, member)) {
-            heads.swap(chosen, chosen + at);
-            chosen += 1;
-        }
-    }
-}
-
 /// The sealed keys a member operation carries.
 fn sealed_keys(op: &MemberOp) -> &[SealedEpochKey] {
     match op {
@@ -350,8 +338,12 @@ fn audience(membership: &Membership) -> Vec<(PrincipalId, [u8; 32])> {
         .members
         .iter()
         .map(|(id, device)| (*id, device.kem))
-        .chain([(recovery.id(), recovery.kem)])
+        .chain(recovery.map(|key| (key.id(), key.kem)))
         .collect()
+}
+
+fn current_id(membership: &Membership) -> Option<PrincipalId> {
+    membership.current_recovery().map(|key| key.id())
 }
 
 /// A fresh epoch key sealed to all of `to`. A computer with an unusable public
@@ -359,14 +351,14 @@ fn audience(membership: &Membership) -> Vec<(PrincipalId, [u8; 32])> {
 /// `recovery` key is an error.
 fn new_epoch(
     to: &[(PrincipalId, [u8; 32])],
-    recovery: PrincipalId,
+    recovery: Option<PrincipalId>,
 ) -> Result<(EpochKey, Vec<SealedEpochKey>), VaultError> {
     let key = EpochKey::random();
     let mut sealed = Vec::with_capacity(to.len());
     for (id, kem) in to {
         match SealedEpochKey::seal(&key, *id, kem) {
             Ok(entry) => sealed.push(entry),
-            Err(e) if *id == recovery => return Err(e.into()),
+            Err(e) if Some(*id) == recovery => return Err(e.into()),
             Err(_) => {}
         }
     }
@@ -388,24 +380,30 @@ fn usable_epoch(membership: &Membership, keys: &BTreeMap<EpochId, EpochKey>) -> 
     clean.find_map(|epoch| keys.get(&epoch).cloned())
 }
 
-/// Writes a `Reset` to `members`, signed by a key in the recovery stack, and
-/// returns the epoch it starts. `keys` are older epoch keys to hand on.
+/// Writes a `Reset` to `members`, signed by a key in the recovery stack.
+/// `history` is what goes into `keep`; `keys` are older epoch keys to hand on.
+/// Also returns the key of the epoch the `Reset` makes.
 ///
-/// Fails with `RecoveryReplaced` when the log would ignore the `Reset`: a key can
-/// still be listed although a co-signed rotation has retired it.
+/// Nothing is sealed to a recovery key here: which one is current afterwards,
+/// if any, shows only once the `Reset` is in the log (the signer may stand on a
+/// computer it leaves out). The caller shares with that one in the same batch.
+///
+/// Fails with `RecoveryReplaced` should the log not make a root line key's
+/// `Reset` the base. One that has seen every frame always is, so this is a guard.
 fn write_reset(
     graph: &mut Graph,
     recovery: &RecoveryKeys,
     members: BTreeMap<PrincipalId, DevicePubs>,
+    history: BTreeSet<PrincipalId>,
     keys: &BTreeMap<EpochId, EpochKey>,
     now_ms: u64,
 ) -> Result<(Vec<Frame>, EpochKey), VaultError> {
-    let signer = recovery.id();
-    let mut to: Vec<(PrincipalId, [u8; 32])> = members.iter().map(|(id, m)| (*id, m.kem)).collect();
-    to.push((signer, recovery.kem_pub()));
-    let (key, mut sealed) = new_epoch(&to, signer)?;
-    // Older keys for whoever may lack them: a new computer, or the signer when
-    // its file is older than the key.
+    if history.len() > MAX_KEEP {
+        return Err(VaultError::TooLarge);
+    }
+    let to: Vec<(PrincipalId, [u8; 32])> = members.iter().map(|(id, m)| (*id, m.kem)).collect();
+    let (key, mut sealed) = new_epoch(&to, None)?;
+    // Older keys for whoever may lack them: a new computer.
     let membership = graph.membership();
     for (epoch, old) in keys {
         let has = membership.recipients.get(epoch);
@@ -417,22 +415,59 @@ fn write_reset(
             }
         }
     }
-    let rest = sealed.split_off(sealed.len().min(SEALED_PER_FRAME));
+    // Older keys that do not fit are left to the caller's sharing: after the
+    // `Reset` the signer may not be allowed to write a `Share`.
+    sealed.truncate(SEALED_PER_FRAME);
+    let is_base = membership.on_root_line(&recovery.id());
 
-    let mut draft = Draft::new(graph, recovery, now_ms)?;
+    // Only the current key may merge heads with a `Share`. Any other merges with
+    // `Reset`s that keep every member: the first one covers the member frames,
+    // so it sets nothing aside.
+    let merge = if current_id(membership) == Some(recovery.id()) {
+        MemberOp::Share { sealed: Vec::new() }
+    } else {
+        let now = membership.members.values().copied().collect::<Vec<_>>();
+        MemberOp::Reset {
+            members: if now.is_empty() {
+                members.values().copied().collect()
+            } else {
+                now
+            },
+            keep: Vec::new(),
+            epoch: key.id(),
+            sealed: Vec::new(),
+        }
+    };
+    let mut draft = Draft::merging(graph, recovery, &merge, now_ms)?;
     let reset = MemberOp::Reset {
         members: members.into_values().collect(),
+        keep: history.into_iter().collect(),
         epoch: key.id(),
         sealed,
     };
     draft.member(&reset, recovery)?;
     let hash = draft.frames.last().map(Frame::hash);
-    draft.shares(&rest, recovery)?;
     let frames = draft.commit(graph)?;
-    if graph.membership().base != hash {
+    if is_base && graph.membership().base != hash {
         return Err(VaultError::RecoveryReplaced);
     }
     Ok((frames, key))
+}
+
+/// Writes the recovery file's `Add` of `device`, with every key in `keys`.
+fn write_add(
+    graph: &mut Graph,
+    recovery: &RecoveryKeys,
+    device: DevicePubs,
+    keys: &BTreeMap<EpochId, EpochKey>,
+    now_ms: u64,
+) -> Result<Vec<Frame>, VaultError> {
+    let mut sealed = seal_all(keys.values(), device.id(), &device.kem)?;
+    let rest = sealed.split_off(sealed.len().min(SEALED_PER_FRAME));
+    let mut draft = Draft::new(graph, recovery, now_ms)?;
+    draft.member(&MemberOp::Add { device, sealed }, recovery)?;
+    draft.shares(&rest, recovery)?;
+    draft.commit(graph)
 }
 
 fn device_name_op(id: PrincipalId, name: &str) -> Op {
@@ -583,7 +618,7 @@ impl Vault {
         let key = match usable_epoch(membership, &self.epochs) {
             Some(key) => key,
             None => {
-                let recovery = membership.current_recovery().id();
+                let recovery = current_id(membership);
                 let (key, sealed) = new_epoch(&audience(membership), recovery)?;
                 let op = MemberOp::Epoch {
                     epoch: key.id(),
@@ -661,8 +696,7 @@ impl Vault {
             None => {
                 let mut to = audience(membership);
                 to.push((id, pubs.kem));
-                let recovery = membership.current_recovery().id();
-                let (key, sealed) = new_epoch(&to, recovery)?;
+                let (key, sealed) = new_epoch(&to, current_id(membership))?;
                 let op = MemberOp::Epoch {
                     epoch: key.id(),
                     sealed,
@@ -688,7 +722,7 @@ impl Vault {
         }
         let mut to = audience(membership);
         to.retain(|(who, _)| *who != id);
-        let (key, sealed) = new_epoch(&to, membership.current_recovery().id())?;
+        let (key, sealed) = new_epoch(&to, current_id(membership))?;
         let mut draft = Draft::new(&self.graph, &self.device, now_ms)?;
         let op = MemberOp::Remove {
             device: id,
@@ -711,22 +745,17 @@ impl Vault {
         let new = new.keys();
         let new_id = new.id();
         let membership = self.graph.membership();
-        let in_stack = |id| membership.recovery.iter().any(|k| k.id() == id);
-        // A secret that co-signed its own retirement never counts again, so a
-        // file holding it would be useless.
-        let retired = member_ops(&self.graph, self.graph.ordered()).any(
-            |op| matches!(op, MemberOp::RotateRecovery { cosign: Some(c), .. } if c.old == new_id),
-        );
-        if in_stack(new_id) || retired {
+        // A key is named once: a rotation to one that was is not admitted.
+        if membership.named.contains(&new_id) {
             return Err(VaultError::RecoveryReplaced);
         }
-        let cosign = match old {
+        let old = match old {
             Some(old) => {
                 let old = old.keys();
-                if !in_stack(old.id()) {
+                if !membership.recovery.iter().any(|k| k.id() == old.id()) {
                     return Err(refused_recovery(&self.graph, old.id()));
                 }
-                Some(Cosign::sign(self.graph.vault_id(), &old, new_id))
+                Some(old)
             }
             None => None,
         };
@@ -736,12 +765,18 @@ impl Vault {
             .map(|(id, device)| (*id, device.kem))
             .collect();
         to.push((new_id, new.kem_pub()));
-        let (key, mut sealed) = new_epoch(&to, new_id)?;
+        let (key, mut sealed) = new_epoch(&to, Some(new_id))?;
         // The new file must read everything saved before it, too.
         sealed.extend(seal_all(self.epochs.values(), new_id, &new.kem_pub())?);
         let rest = sealed.split_off(sealed.len().min(SEALED_PER_FRAME));
 
         let mut draft = Draft::new(&self.graph, &self.device, now_ms)?;
+        // The co-signature covers the position of the frame that carries it.
+        let author = self.device.id();
+        let cosign = old.map(|old| {
+            let at = draft.header(FrameKind::Member, author, None);
+            Cosign::sign(at.vault_id, &old, new_id, author, &at.parents)
+        });
         let op = MemberOp::RotateRecovery {
             recovery: new.pubs(),
             epoch: key.id(),
@@ -755,10 +790,6 @@ impl Vault {
 
     /// Lost every computer: the recovery file signs `Add` for this new computer.
     /// Fails with `RecoveryReplaced` when the file is no longer current.
-    ///
-    /// Computers that removed each other at the same time can leave the current
-    /// file unable to add anything. A `Reset` to the same members and this one
-    /// then follows the `Add`.
     pub fn recover(
         mut graph: Graph,
         recovery: &RecoverySecret,
@@ -768,7 +799,7 @@ impl Vault {
     ) -> Result<(Self, Vec<Frame>), VaultError> {
         let recovery = recovery.keys();
         let membership = graph.membership();
-        if membership.current_recovery().id() != recovery.id() {
+        if current_id(membership) != Some(recovery.id()) {
             return Err(refused_recovery(&graph, recovery.id()));
         }
         let pubs = device.pubs();
@@ -779,33 +810,19 @@ impl Vault {
         let mut keys = BTreeMap::new();
         harvest(&graph, graph.ordered(), &recovery, &mut keys);
 
-        let mut sealed = seal_all(keys.values(), id, &pubs.kem)?;
-        let rest = sealed.split_off(sealed.len().min(SEALED_PER_FRAME));
-        let mut draft = Draft::new(&graph, &recovery, now_ms)?;
-        let add = MemberOp::Add {
-            device: pubs,
-            sealed,
-        };
-        draft.member(&add, &recovery)?;
-        draft.shares(&rest, &recovery)?;
-        let mut frames = draft.commit(&mut graph)?;
+        let mut frames = write_add(&mut graph, &recovery, pubs, &keys, now_ms)?;
 
+        // The current key stands for whatever has seen every frame, so the `Add`
+        // takes; this only guards against a membership rule that says otherwise.
         let membership = graph.membership();
-        let usable = if membership.is_member(&id) {
-            usable_epoch(membership, &keys)
-        } else {
-            let mut members = membership.members.clone();
-            members.insert(id, pubs);
-            let (reset, key) = write_reset(&mut graph, &recovery, members, &keys, now_ms)?;
-            frames.extend(reset);
-            Some(key)
-        };
+        if !membership.is_member(&id) {
+            return Err(VaultError::RecoveryReplaced);
+        }
         let mut draft = Draft::new(&graph, &device, now_ms)?;
-        let key = match usable {
+        let key = match usable_epoch(membership, &keys) {
             Some(key) => key,
             None => {
-                let membership = graph.membership();
-                let recovery = membership.current_recovery().id();
+                let recovery = current_id(membership);
                 let (key, sealed) = new_epoch(&audience(membership), recovery)?;
                 let op = MemberOp::Epoch {
                     epoch: key.id(),
@@ -821,16 +838,26 @@ impl Vault {
     }
 
     /// "Take back control": the recovery file signs `Reset` with this computer and
-    /// `keep` as the only members. `known` are epoch keys this computer already
+    /// `stay` as the only members. `known` are epoch keys this computer already
     /// has, needed when the file is an older one. `device` must be a new identity
     /// if this computer was removed.
+    ///
+    /// The saved data of those that stay counts, and that of `history`: this
+    /// computer's old identity, and removed computers the user names.
+    ///
+    /// A file off the root line can only remove: `history` has no effect, its
+    /// `Reset` lists computers that are members now, and a removed computer gets
+    /// back in by an `Add`, which needs the file to be current. Fails with
+    /// `CannotTakeBack` when that does not work.
+    #[allow(clippy::too_many_arguments)]
     pub fn take_back_control(
         mut graph: Graph,
         recovery: &RecoverySecret,
         known: BTreeMap<EpochId, EpochKey>,
         device: DeviceKeys,
         device_name: &str,
-        keep: &[PrincipalId],
+        stay: &[PrincipalId],
+        history: &[PrincipalId],
         now_ms: u64,
     ) -> Result<(Self, Vec<Frame>), VaultError> {
         let recovery = recovery.keys();
@@ -844,26 +871,65 @@ impl Vault {
         if membership.removed.contains(&id) {
             return Err(VaultError::DeviceRemoved);
         }
-        let mut members = BTreeMap::from([(id, pubs)]);
-        for who in keep {
+        let root = membership.on_root_line(&signer);
+        let mut members = BTreeMap::new();
+        if root || membership.is_member(&id) {
+            members.insert(id, pubs);
+        }
+        for who in stay {
             if *who != id {
                 let device = membership.members.get(who);
                 members.insert(*who, *device.ok_or(VaultError::UnknownDevice)?);
             }
         }
+        // A `Reset` lists somebody.
+        if members.is_empty() {
+            return Err(VaultError::CannotTakeBack);
+        }
+        let history = if root {
+            members.keys().chain(history).copied().collect()
+        } else {
+            BTreeSet::new()
+        };
 
         let mut keys = known;
         harvest(&graph, graph.ordered(), &recovery, &mut keys);
         harvest(&graph, graph.ordered(), &device, &mut keys);
 
-        let (mut frames, key) = write_reset(&mut graph, &recovery, members, &keys, now_ms)?;
-        let mut draft = Draft::new(&graph, &device, now_ms)?;
-        draft.data(&[device_name_op(id, device_name)], &key, &device)?;
-        frames.extend(draft.commit(&mut graph)?);
-
+        let (mut frames, key) =
+            write_reset(&mut graph, &recovery, members, history, &keys, now_ms)?;
+        keys.insert(key.id(), key);
+        let membership = graph.membership();
+        if !membership.is_member(&id) {
+            if current_id(membership) != Some(signer) {
+                return Err(VaultError::CannotTakeBack);
+            }
+            frames.extend(write_add(&mut graph, &recovery, pubs, &keys, now_ms)?);
+            if !graph.membership().is_member(&id) {
+                return Err(VaultError::CannotTakeBack);
+            }
+        }
         let mut vault = Self::open(graph, device);
         vault.keep_keys(keys.into_values());
+        // A file that stood on a computer the `Reset` leaves out signs it and then
+        // stops being current (`Membership::recovery_lost`). It made the epoch of
+        // the `Reset`, which is then not clean, so `apply` starts a new one.
+        // Every key, for the recovery key that is current now; before any data, so
+        // that a partly received batch holds nothing the file cannot read.
+        frames.extend(vault.share_missing(now_ms)?);
+        frames.extend(vault.apply(vec![device_name_op(id, device_name)], now_ms)?);
         Ok((vault, frames))
+    }
+
+    /// What a computer that is out may still export (DESIGN 4.8): the fold of
+    /// the frames it last `shown`ed as a member, plus, as marked copies, what
+    /// only the fold of everything `noted` has. Read only; nothing written
+    /// depends on it.
+    pub fn salvage(&self, noted: &HashSet<FrameHash>, shown: &HashSet<FrameHash>) -> State {
+        let fold = |set: &HashSet<FrameHash>| {
+            State::fold_only(&self.graph, &self.opened, |hash| set.contains(hash))
+        };
+        fold(shown).with_copies_from(fold(noted))
     }
 
     /// Adds keys known from elsewhere that no frame seals to this computer.

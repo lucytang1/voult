@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Drives the real voult-tray on a private D-Bus session, with a stand-in
-StatusNotifierWatcher/host, a minimal fake daemon and a fake voult-app.
+StatusNotifierWatcher/host and a fake voult-app. `RealDaemonTest` runs it as the
+real `voultd` starts it; the others use a minimal fake daemon, because they need
+late, unreadable or made-up answers (sync states) on demand.
 
-    cargo build -p voult-tray && python3 scripts/test-desktop/test_tray.py
+    cargo build -p voultd -p voult-tray && python3 scripts/test-desktop/test_tray.py
 """
 
 import json
@@ -11,10 +13,13 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+
+sys.dont_write_bytecode = True
 
 
 from gi.repository import Gio, GLib
@@ -99,7 +104,8 @@ class Daemon:
                 if do == "status":
                     reply = {"is": "status", "with": {
                         "state": self.state, "vault_id": None, "vault_name": None,
-                        "this_device": None, "sync": self.sync, "join": None,
+                        "this_device": None, "recovery_file_lost": False,
+                        "recovery_made_ms": None, "sync": self.sync, "join": None,
                         "joining": None, "browser": None, "notices": []}}
                 answer = {"reply": {"id": message["id"], "result": {"Ok": reply}}}
                 if do == "status" and self.hold:
@@ -369,6 +375,61 @@ class TrayTest(unittest.TestCase):
         self.assertEqual(self.tray().wait(3), 0)
         process.terminate()
         self.assertEqual(process.communicate(timeout=5)[1], "")
+
+class RealDaemonTest(TrayTest):
+    """The tray as `voultd` starts it, and what it does to a real vault."""
+
+    def test_the_real_daemon(self):
+        from test_app import PASSWORD, Connection
+
+        watcher = Watcher(self.address)
+        log = open(os.path.join(self.root, "voultd.log"), "w")
+        self.addCleanup(log.close)
+        daemon = subprocess.Popen(
+            [os.path.join(ROOT, "target/debug/voultd")], stdout=log, stderr=log,
+            env={**self.env, "VOULT_TRAY": TRAY, "VOULT_LAN": "off",
+                 "VOULT_DATA_DIR": os.path.join(self.root, "data")})
+        self.addCleanup(self.end, daemon)
+        self.item = wait(lambda: watcher.items)[0]
+        self.assertEqual(self.labels(), ["Open Voult", "Quit Voult"])
+        path = os.path.join(self.run_dir, "voult", "daemon.sock")
+        with Connection(path) as app:
+            app.request({"do": "prepare_vault", "name": "Test", "device_name": "Laptop",
+                         "password": PASSWORD})
+            app.request({"do": "commit_setup"})
+            wait(lambda: "Lock" in self.labels())
+            self.assertIn("Not backed up", self.labels())
+            self.click("Lock")
+            wait(lambda: "Unlock\u2026" in self.labels())
+            self.assertEqual(app.request({"do": "status"})["state"], "locked")
+            self.click("Unlock\u2026", token="tok-3")
+            self.assertEqual(self.launches(1)[0][1:], ["--unlock", "tok-3"])
+            app.request({"do": "unlock", "password": PASSWORD})
+            wait(lambda: "Lock" in self.labels())
+        self.click("Quit Voult")
+        self.assertEqual(daemon.wait(10), 0)
+        # The tray ends with its daemon.
+        wait(lambda: not os.path.exists("/proc/%s" % watcher_pid(self.run_dir)), 10)
+
+
+def watcher_pid(run_dir):
+    """The pid of the tray that holds this runtime directory, or 0."""
+    for pid in os.listdir("/proc"):
+        try:
+            with open("/proc/%s/environ" % pid, "rb") as f:
+                if b"XDG_RUNTIME_DIR=" + run_dir.encode() + b"\0" not in f.read():
+                    continue
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                if f.read().split(b"\0")[0].endswith(b"voult-tray"):
+                    return int(pid)
+        except (OSError, PermissionError):
+            continue
+    return 0
+
+
+# The real one inherits the helpers, not the fake daemon's cases.
+for name in [n for n in dir(TrayTest) if n.startswith("test_")]:
+    setattr(RealDaemonTest, name, None)
 
 
 if __name__ == "__main__":
