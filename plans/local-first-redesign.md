@@ -401,12 +401,14 @@ Performance budget: 20,000 frames decrypt and fold in under 500 ms, excluding Ar
 
 ### 7.2 Rules
 
+The exact rules, their reasons and every limit are in `crates/voult-core/DESIGN.md` sections 4 and 9. That text decides where this summary is shorter. Changes made while building are listed in 7.6.
+
 1. An operation is valid only if its signer was a member in that operation's own ancestors, or is the current recovery key. The one exception: a recovery key that was replaced *without* its own co-signature may still sign `Reset` (7.5).
 2. **Removal wins.** An `Add` signed by a device that is concurrently removed is invalid, as is everything that added device did.
 3. Data from a removed device counts only if it is an ancestor of the removal. Unseen edits are ignored. The Remove dialog shows "Last synced 3 days ago" for this reason.
 4. A removed device id can never return. Rejoining creates a new identity.
 5. If two devices remove each other concurrently, both are out.
-6. `Reset` overrides every member operation that is not its ancestor. This is how the recovery file outranks devices.
+6. `Reset` overrides every member operation that is not its ancestor. This is how the recovery file outranks devices. It does so only for a file on the *root line*: the first file, and each one that replaced the one before it with that one's signature (7.6).
 7. **Clean epoch rule.** Before writing data, a device needs an epoch whose recipients are all current members. If none exists, for example after two concurrent removals, it creates one. If several exist, the lowest epoch id is used.
 
 **Accepted limit:** a thief who extracts keys from an *unlocked* computer can sign removals that look concurrent with their own removal and push the user's other computers out. They gain no new data. The recovery file restores control. A rule based on arrival order would stop this, but would also let honest computers disagree forever about who is a member.
@@ -463,6 +465,24 @@ Same-network joining needs the extra click so that computers do not show prompts
 **Rotating without the old file** means future epochs are no longer sealed to the old key, so an old file cannot read new data. It keeps its right to `Reset`, because otherwise a thief at an unlocked computer could rotate the user's file away. Rotating *with* the old file co-signs and retires it fully.
 
 **The file.** The owned PDF writer/reader in `packages/vault-core/src/recovery-pdf.ts` is ported to Rust with its test vectors. The marker becomes `VOULT-RECOVERY-V2` and the payload is the recovery key plus the 32-byte vault id. The existing ordering rule stays: **no vault is written to disk until the user has saved the file.** The save screen says not to keep it in the same Drive as the mailbox, because the two together open the vault.
+
+### 7.6 Changes made while building M1
+
+The rules of 7.2 were attacked on paper, with a separate Python model and with random and exhaustive histories. These points changed. None weakens a promise made above without saying so.
+
+| Change | Reason |
+|---|---|
+| **Every removal counts**, whatever later turns out about its signer. A dispute can shut computers out, never let one in | Judging who was "really" removed gave stolen computers a way back |
+| **Root line.** A file made *without* the old one is weaker, and so is every later one: it restores a computer and removes others, but cannot undo a removal | Nobody can tell it from a file that a thief's computer planted. The app says so and advises a new vault if somebody else may have the old file |
+| If two files replace the same one, the one made by a computer that did not come in through that file decides. If that does not settle it, neither is on the root line | A replaced file alone could otherwise dispute its replacement |
+| A "Take back control" cannot be the starting point again if that would undo a later one that either side had seen | A thief could bring back a computer the user had never seen in the list |
+| "Take back control" names the computers whose **earlier** data the user vouches for (`keep`) | An old-dated removal could otherwise make years of saved data stop counting |
+| The current file is the newest one still standing. There is none if a newer one died with its computer; the app asks for a new file | An old, perhaps stolen file must not become current again by itself |
+| A computer that is out exports what it last showed as a member, plus marked copies of anything else it ever showed | Otherwise a removal could leave its user with an empty export |
+| `RotateRecovery` and `Add` hand over every epoch key, not only the new one | A new file or computer could not read older data |
+| The Welcome is not sealed again inside the authenticated connection, and N writes nothing before its user confirms the number too | The connection is already encrypted end to end; the check has to happen on both screens |
+
+**Accepted limits**, all in section 9 of the design file. The important ones: somebody with the *current* file and the mailbox owns the vault; a removed computer or a replaced file that still reaches the mailbox can shut computers out until the current file is used, which is why removing a stolen computer asks the user to sign it out of Drive or Dropbox; "Take back control" can be undone by a later or simultaneous one, and the app says when that happened.
 
 ---
 
@@ -544,7 +564,7 @@ Locks on: screen lock, sleep, manual lock, quit, and idle time (default 15 min; 
 - The host manifest lists only Voult's store id and development id. The development build gets a fixed `key` in `apps/extension/src/manifest.json`, which has none today.
 - An open native port keeps the service worker alive. On disconnect it reconnects with backoff.
 - Host-to-Chrome messages are limited to 1 MB, so search results are paged at 100.
-- **Approval:** the extension creates a random secret per browser profile. On first contact the app asks "Allow Chrome to use Voult?". The daemon stores only a hash. Approved browsers appear under Devices and can be removed.
+- **Approval:** the extension creates a random secret per browser profile. On first contact the app asks whether a browser may use Voult. It shows the program that asked, which the daemon reads itself, and says that the name is only what the browser calls itself. The daemon stores only a hash. Approved browsers appear under Devices and can be removed.
 
 ### 10.2 Messages
 
@@ -640,7 +660,9 @@ Copied secrets are cleared after 30 s if the clipboard still holds them, and on 
 
 Import: Chrome CSV, Bitwarden JSON, 1Password `.1pux` and CSV. A preview shows counts, duplicates and skipped rows before anything is written. Afterwards the app reminds the user to delete the unencrypted file. Unsupported data such as TOTP seeds is counted and reported, not silently dropped.
 
-Export: an encrypted `.voult` file that opens with the recovery file, and a plain CSV behind a password prompt and a warning.
+Export: an encrypted `.voult` file, which Voult imports again with the recovery file it was made for, and a plain CSV behind a password prompt and a warning. Neither keeps history, times, trash or empty folders; the CSV also leaves out "Continue with" sign-ins, and says so.
+
+Not carried over from the old apps, on purpose: site icons (fetching them tells others which sites the user has; letter tiles instead) and the vault name in the extension (there is one vault).
 
 ---
 
