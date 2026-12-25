@@ -11,6 +11,8 @@ Tests drive it through a second socket, `voult/fake.sock`, one JSON object per
 line, answered with one line:
 
     {"cmd": "lock"} {"cmd": "unlock"} {"cmd": "join"} {"cmd": "join_gone"}
+    ("lock" takes "by": "user" (the default), "idle", "screen" or "sleep")
+    {"cmd": "never", "sites": [...]}  (the "Never for this site" list)
     {"cmd": "browser"} {"cmd": "sync", "state": "waiting"} {"cmd": "remove"}
     {"cmd": "recovery_lost"}  (the recovery file stopped working)
     {"cmd": "take_back_undone"}  (a "Take back control" stopped counting)
@@ -43,7 +45,10 @@ import threading
 import time
 
 PASSWORD = "correct horse battery"
+MIN_PASSWORD = 8
 RECOVERY_MARK = b"VOULT-RECOVERY-V2"
+# Opens only part of the vault: the account lost something.
+INCOMPLETE_MARK = b"VOULT-INCOMPLETE"
 # A replaced file that can only remove computers: it restores nothing.
 OLDER_MARK = b"VOULT-OLDER-FILE"
 DAY = 86_400_000
@@ -194,6 +199,7 @@ def safe_args(r):
         "connect_mailbox": ["provider"], "set_settings": ["settings"], "remove_browser": ["browser"],
         "move_items": ["items", "folder"], "export": ["kind", "overwrite"],
         "commit_import": ["include_duplicates"], "take_back_control": ["keep", "history"],
+        "remove_vault_here": ["vault"], "forget_never_site": ["origin"],
     }.get(do, []) if k in r})
     if "fields" in r:
         safe["fields"] = sorted(r["fields"])  # names only
@@ -206,6 +212,8 @@ class Daemon:
         self.lock = threading.RLock()
         self.clients = {}  # socket -> subscribed
         self.state = "locked" if args.state == "locked" else args.state
+        self.locked_by = None
+        self.never = ["https://bank.example", "https://forum.example"]
         self.password = PASSWORD
         self.vault = Vault(args.items)
         self.vault_id = hex_id("vault", 32)
@@ -263,6 +271,7 @@ class Daemon:
             notices = [{"notice": "removed_here"}]
         return {
             "state": self.state,
+            "locked_by": self.locked_by if self.state == "locked" else None,
             "vault_id": self.vault_id if exists else None,
             "vault_name": self.vault.name if unlocked else None,
             "this_device": self.this_device if exists else None,
@@ -296,9 +305,9 @@ class Daemon:
             self.prepared.pop(kind, None)
         self.sync["joinable_until_ms"] = None
 
-    def do_lock(self):
+    def do_lock(self, by="user"):
         if self.state == "unlocked":
-            self.state = "locked"
+            self.state, self.locked_by = "locked", by
             self.forget_prepared()
             self.emit("locked")
 
@@ -311,6 +320,19 @@ class Daemon:
         self.sync["signing_in"] = None
         self.emit("locked")
         self.emit("notice", notice="removed_here")
+
+    def forget_vault(self):
+        """Nothing of the vault is left on this computer."""
+        self.state, self.vault, self.notices, self.never = "none", Vault(0), [], []
+        self.join = self.browser = None
+        self.prepared, self.browsers, self.removed = {}, [], {}
+        self.recovery_lost, self.take_back_undone = False, False
+        self.set_sync("not_backed_up")
+        self.sync.update(signing_in=None, joinable_until_ms=None, nearby=0)
+
+    def check_new_password(self, password):
+        if len(password) < MIN_PASSWORD:
+            raise Refused("invalid", "Use at least 8 characters for the password.")
 
     def take_prepared(self, kind, client):
         owner, value = self.prepared.get(kind, (None, None))
@@ -346,10 +368,10 @@ class Daemon:
     OPEN = {"check_recovery_file", "prompt_seen", "subscribe", "status", "activity", "quit", "lock", "unlock", "reset_password",
             "prepare_vault", "prepare_restore", "commit_setup", "cancel_setup",
             "start_join", "confirm_join", "cancel_join", "finish_join", "strength", "generate",
-            "start_over", "dismiss_take_back_undone"}
+            "start_over", "dismiss_take_back_undone", "remove_vault_here"}
     # What a removed computer still answers.
     REMOVED = {"subscribe", "status", "activity", "quit", "lock", "export", "start_over",
-               "strength", "generate", "take_back_choices", "take_back_control",
+               "strength", "generate", "take_back_choices", "take_back_control", "remove_vault_here",
                "dismiss_take_back_undone", "dismiss_notice"}
 
     def handle(self, client, r):
@@ -394,15 +416,19 @@ class Daemon:
                               "still has the vault and start a new one.")
             if self.state == "none" and not self.sync["mailbox"]:
                 raise Refused("sign_in", "Connect Drive or Dropbox first.")
+            if self.state == "none" and INCOMPLETE_MARK in bytes(r["file"]):
+                raise Refused("incomplete", "Part of your vault is missing from this account.")
         elif do == "lock":
             if self.state == "unlocked":
-                self.state = "locked"
+                self.state, self.locked_by = "locked", "user"
                 self.forget_prepared()
                 after.append(("locked", {}))
         elif do == "change_password":
+            self.check_new_password(r["new"])
             self.check_password(r["current"])
             self.password = r["new"]
         elif do == "reset_password":
+            self.check_new_password(r["new"])
             self.check_recovery(r["file"])
             self.password = r["new"]
             self.state = "unlocked"
@@ -410,10 +436,13 @@ class Daemon:
         elif do in ("prepare_vault", "prepare_restore"):
             if self.state != "none":
                 raise Refused("vault_exists", "This computer already has a vault.")
+            self.check_new_password(r["password"])
             if do == "prepare_restore":
                 self.check_recovery(r["file"])
                 if not self.sync["mailbox"]:
                     raise Refused("sign_in", "Connect the account your vault syncs with first.")
+                if INCOMPLETE_MARK in bytes(r["file"]) and not r["partial"]:
+                    raise Refused("incomplete", "Part of your vault is missing from this account.")
                 self.prepared["setup"] = (client, ("Restored vault", r["device_name"], r["password"]))
             else:
                 self.prepared["setup"] = (client, (r["name"], r["device_name"], r["password"]))
@@ -443,6 +472,7 @@ class Daemon:
                 return reply("secret", versions[r["version"]][0]), after
             return reply("secret", item.get(r["field"], "")), after
         elif do == "save":
+            self.check_account(v.item(r["item"]) if r["item"] else {}, r["fields"])
             item = v.item(r["item"]) if r["item"] else v.add("login", "", "", [], None)
             for field, value in r["fields"].items():
                 if value == "clear":
@@ -455,6 +485,9 @@ class Daemon:
                     item["kind"] = value
                 else:
                     v.set_field(item, field, value)
+            account = next((m["account"] for m in item["sso"] if m["account"]), "")
+            if {"username", "sso"} & set(r["fields"]) and not item["username"].strip() and account:
+                v.set_field(item, "username", account)
             item["modified"] = now_ms()
             after.append(("vault_changed", {}))
             return reply("id", item["id"]), after
@@ -486,13 +519,28 @@ class Daemon:
         elif do == "start_over":
             if self.state != "removed":
                 raise Refused("invalid", "This computer was not removed.")
-            self.state, self.vault, self.notices = "none", Vault(0), []
+            self.forget_vault()
             after.append(("locked", {}))
+        elif do == "remove_vault_here":
+            if self.state == "none":
+                raise Refused("no_vault", "There is no vault on this computer yet.")
+            if r["vault"] != self.vault_id:
+                raise Refused("not_found", "That vault is not on this computer any more.")
+            self.forget_vault()
+            after.append(("locked", {}))
+        elif do == "never_sites":
+            return reply("never_sites", sorted(self.never)), after
+        elif do == "forget_never_site":
+            if r["origin"] in self.never:
+                self.never.remove(r["origin"])
+                after.append(("vault_changed", {}))
         elif do == "save_folder":
             name = " ".join(r["name"].split())
             if not 1 <= len(name) <= 48:
                 raise Refused("invalid", "A folder name has 1 to 48 characters.")
             folder = next((f for f in v.folders if f["id"] == r["folder"]), None)
+            if any(f is not folder and f["name"].lower() == name.lower() for f in v.folders):
+                raise Refused("exists", "You already have a folder with that name.")
             if not folder:
                 folder = {"id": secrets.token_hex(16), "name": name}
                 v.folders.append(folder)
@@ -676,6 +724,22 @@ class Daemon:
             raise Refused("protocol", "Unknown request.")
         return done(), after
 
+    def check_account(self, item, fields):
+        """One item, one account: as `one_account` in the daemon."""
+        if not {"username", "sso"} & set(fields):
+            return
+
+        def after(field, empty):
+            value = fields.get(field)
+            if value is None:
+                return item.get(field, empty)
+            return empty if value == "clear" else next(iter(value.values()))
+        account = next((m["account"] for m in after("sso", []) if m["account"]), "")
+        username = after("username", "").strip()
+        if account and username and username.casefold() != account.strip().casefold():
+            raise Refused("invalid", "That username and the sign-in account are different. "
+                          "Save them as two items.")
+
     def later(self, seconds, joining):
         attempt = self.join_attempt
 
@@ -774,11 +838,14 @@ class Daemon:
         cmd = c["cmd"]
         with self.lock:
             if cmd == "lock":
-                self.do_lock()
+                self.do_lock(c.get("by", "user"))
             elif cmd == "unlock":
                 self.do_unlock()
             elif cmd == "remove":
                 self.do_remove()
+            elif cmd == "never":
+                self.never = list(c["sites"])
+                self.emit("vault_changed")
             elif cmd == "take_back_undone":
                 self.take_back_undone = True
                 self.emit("take_back_undone")

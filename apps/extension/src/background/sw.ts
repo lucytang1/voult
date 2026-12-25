@@ -7,6 +7,7 @@ import { Host, HostError, type PortLike } from "./host.ts";
 import { TabMemory } from "./memory.ts";
 import type { DaemonEvent, HostControl, ItemId, Login } from "./protocol.ts";
 import { browserName, inFolder } from "../lib/display.ts";
+import { fits, MAX_ACCOUNT, MAX_FOLDER_ID, MAX_ORIGIN, MAX_PASSWORD, MAX_USERNAME } from "../lib/limits.ts";
 import {
   CHANGED,
   type Card,
@@ -22,7 +23,8 @@ import {
 
 const HOST = "app.voult.host";
 const START_WAIT = 8_000;
-const MAX_PAGES = 50;
+/** 100 000 logins: only there so a faulty `more` cannot loop for ever. */
+const MAX_PAGES = 1_000;
 
 let status: Status = "connecting";
 /** The daemon was greeted before it had a vault, so it could not ask to allow us. */
@@ -224,6 +226,10 @@ function send(target: Target, message: DocumentMessage): Promise<unknown> {
   return chrome.tabs.sendMessage(target.tab, message, { documentId: target.documentId });
 }
 
+function isWeb(origin: string): boolean {
+  return /^https?:/.test(origin) && fits(origin, MAX_ORIGIN);
+}
+
 /** The current tab's top document. Needs `activeTab`, which the popup has. */
 async function activeTarget(): Promise<Target | null> {
   try {
@@ -234,7 +240,7 @@ async function activeTarget(): Promise<Target | null> {
       func: () => window.origin,
     });
     const origin = result?.result;
-    if (!result?.documentId || !origin || !/^https?:/.test(origin)) return null;
+    if (!result?.documentId || !origin || !isWeb(origin)) return null;
     return { tab: tab.id, documentId: result.documentId, origin };
   } catch {
     // A browser page, the web store, or no access.
@@ -347,10 +353,34 @@ function favicon(sender: chrome.runtime.MessageSender): string | null {
   return url && /^https?:\/\//.test(url) && url.length <= 2048 ? url : null;
 }
 
+const PROVIDERS = ["google", "github", "apple", "microsoft", "custom"];
+
+/**
+ * The content script caps what it sends, but a page process that was taken over
+ * can send anything: nothing oversized or unknown is kept or reaches the host.
+ */
+function acceptable(msg: PageMessage): boolean {
+  switch (msg.page) {
+    case "username":
+      return fits(msg.username, MAX_USERNAME);
+    case "submitted":
+      return fits(msg.username, MAX_USERNAME) && fits(msg.password, MAX_PASSWORD);
+    case "save":
+      return msg.folder === null || fits(msg.folder, MAX_FOLDER_ID);
+    case "sso_click":
+      return PROVIDERS.includes(msg.provider);
+    case "sso_save":
+      return fits(msg.account, MAX_ACCOUNT) && (msg.folder === null || fits(msg.folder, MAX_FOLDER_ID));
+    default:
+      return true;
+  }
+}
+
 async function answerPage(msg: PageMessage, target: Target, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const { tab, origin } = target;
   const submitted = tabs.get(tab, "submitted");
   const click = tabs.get(tab, "sso");
+  if (!acceptable(msg)) return { ok: false, message: "That is too long to save." } satisfies Done;
   switch (msg.page) {
     case "suggest":
       return suggest(target);
@@ -537,7 +567,7 @@ chrome.runtime.onMessage.addListener((msg: PageMessage | PopupMessage, sender, r
     // Top documents only, with the origin Chrome reports ("null" when sandboxed).
     const tab = sender.tab?.id;
     if (tab === undefined || sender.frameId !== 0 || !sender.documentId) return false;
-    if (!sender.origin || !/^https?:/.test(sender.origin)) return false;
+    if (!sender.origin || !isWeb(sender.origin)) return false;
     const target = { tab, documentId: sender.documentId, origin: sender.origin };
     answer = ready().then(() => answerPage(msg, target, sender));
   }

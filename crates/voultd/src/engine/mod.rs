@@ -10,6 +10,7 @@ mod join;
 mod ledger;
 mod link;
 mod recovery;
+mod remove;
 mod stack;
 mod sync;
 #[cfg(test)]
@@ -29,12 +30,13 @@ use voult_core::frame::Frame;
 use voult_core::graph::Graph;
 use voult_core::ops::{Op, Value};
 use voult_core::vault::{Vault, VaultError};
-use voult_proto::app::{Notice, Settings, VaultState};
+use voult_proto::app::{LockedBy, Notice, Settings, VaultState};
 use voult_proto::{Code, Error, Event};
 use voult_store::{LocalKeys, Store, StoreError};
 
 pub(crate) use join::{Carrier, Outgoing};
 pub(crate) use link::{Link, NetCommand, NetLink, Wanted};
+pub(crate) use recovery::incomplete;
 pub(crate) use sync::Peer;
 
 const LOG: VoultLogger = Logger::create(VoultContext::Vault);
@@ -51,7 +53,7 @@ pub(crate) fn restorable_from(
     secret: &voult_core::crypto::RecoverySecret,
     frames: Vec<Frame>,
 ) -> Result<(), Error> {
-    recovery::opens(vault, secret, frames).map(drop)
+    recovery::opens(vault, secret, frames, false).map(drop)
 }
 
 /// Identifies a client connection, so browser approval and setup state can be
@@ -147,7 +149,11 @@ pub(crate) fn start_with(
 ) -> Result<(Handle, NetLink, mpsc::UnboundedReceiver<Effect>), StoreError> {
     let disk = match Store::open(&data_dir)? {
         Some(store) => Some(Disk::load(store)?),
-        None => None,
+        None => {
+            // A removal that a crash cut short.
+            remove::clear_beside(&data_dir);
+            None
+        }
     };
     let (commands, mut queue) = mpsc::unbounded_channel();
     let (jobs, mut job_queue) = mpsc::unbounded_channel::<sync::Job>();
@@ -164,6 +170,7 @@ pub(crate) fn start_with(
         join_attempts: 0,
         dir: data_dir,
         disk,
+        locked_by: None,
         events: events.clone(),
         effects,
         setup: None,
@@ -341,6 +348,8 @@ pub(crate) struct Engine {
     dir: PathBuf,
     /// `None` until a vault exists.
     disk: Option<Disk>,
+    /// Why the vault was locked, while it is. Not kept across a restart.
+    locked_by: Option<LockedBy>,
     events: broadcast::Sender<Event>,
     effects: mpsc::UnboundedSender<Effect>,
     setup: Option<recovery::Setup>,
@@ -412,7 +421,15 @@ impl Engine {
                 file,
                 device_name,
                 password,
-            } => self.prepare_restore(conn, file.expose(), device_name, password, reply),
+                partial,
+            } => match self.restore_wanted(file.expose(), device_name, password, partial) {
+                Ok(wanted) => self.net.send(NetCommand::Restore {
+                    conn,
+                    wanted,
+                    reply,
+                }),
+                Err(error) => drop(reply.send(Err(error))),
+            },
             request => {
                 let answer = self.app(conn, request);
                 // Told before the reply, so a client never sees an older status.
@@ -476,6 +493,13 @@ impl Engine {
             return;
         };
         disk.phase = Phase::Locked(Some(Box::new(open.vault.lock())));
+        self.locked_by = match reason {
+            LockReason::Manual => Some(LockedBy::User),
+            LockReason::Idle => Some(LockedBy::Idle),
+            LockReason::ScreenLock => Some(LockedBy::Screen),
+            LockReason::Sleep => Some(LockedBy::Sleep),
+            LockReason::Quit => None,
+        };
         self.join_locked();
         LOG.log("locked", metadata! { "reason" => format!("{reason:?}") });
         self.emit(Event::Locked);

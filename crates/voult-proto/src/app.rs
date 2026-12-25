@@ -10,6 +10,9 @@ use voult_core::{FolderId, ItemId, PrincipalId, VaultId};
 
 use crate::{Bytes, Text};
 
+/// The fewest characters a password being set may have.
+pub const MIN_PASSWORD: usize = 8;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Request {
@@ -37,6 +40,9 @@ pub enum Request {
         file: Bytes,
         device_name: String,
         password: Text,
+        /// The user was told that part of the vault is missing, and wants the
+        /// rest: there may be no computer left that could complete it.
+        partial: bool,
     },
     /// Only on a computer that was removed: deletes its old vault, so that it can
     /// make or join one again.

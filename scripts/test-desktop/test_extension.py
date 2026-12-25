@@ -510,18 +510,27 @@ class World:
         wait(lambda: self.vault_state() == "unlocked", 20, "unlocked from the window")
 
     def kill_hosts(self):
-        """Ends the native hosts of this session's Chrome, and nothing else."""
+        """Ends the native hosts of this session's Chrome, and nothing else.
+
+        The host is not dumpable, so its own environment cannot be read: it is
+        ours if its parent, the tap, has this session's."""
         mine = ("XDG_RUNTIME_DIR=" + self.d.env["XDG_RUNTIME_DIR"]).encode()
+        killed = 0
         for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
                 with open("/proc/%s/cmdline" % pid, "rb") as f:
-                    argv = f.read().split(b"\0")
-                with open("/proc/%s/environ" % pid, "rb") as f:
+                    if f.read().split(b"\0")[0] != HOST.encode():
+                        continue
+                with open("/proc/%s/status" % pid) as f:
+                    parent = next(line.split()[1] for line in f if line.startswith("PPid:"))
+                with open("/proc/%s/environ" % parent, "rb") as f:
                     environ = f.read().split(b"\0")
             except OSError:
                 continue
-            if argv[0] == HOST.encode() and mine in environ:
+            if mine in environ:
                 os.kill(int(pid), signal.SIGTERM)
+                killed += 1
+        assert killed, "found no native host to end"
 
     # -- extension pages --
 
@@ -900,6 +909,20 @@ def test_save(w):
     assert not w.items()
 
 
+def test_too_long(w):
+    """What a page holds beyond the daemon's limits is never sent; at the limits it is saved."""
+    w.seed()
+    for username, password in (("u" * 1001, "long-user-pw"), ("long@example.com", "p" * 10001)):
+        sign_in(w, username, password)
+        w.quiet()
+    assert not w.seen("check_login"), "an oversized login reached the host"
+    sign_in(w, "u" * 1000, "p" * 10000)
+    w.tab.see("Save this login?")
+    w.tab.press("Save")
+    saved = wait(w.items, what="save")[0]
+    assert saved["username"] == "u" * 1000 and saved["password"] == "p" * 10000
+
+
 def test_locked_save(w):
     w.seed(state="locked")
     sign_in(w, "late@example.com", "held-pw-123")
@@ -1000,6 +1023,12 @@ def test_popup(w):
     w.seed(w.login(host="github.com", folder="Personal"), w.login("other@example.com", "pw-other-1", "bank.localhost", title="Bank"),
            {"url": w.url("/", "news.localhost"), "title": "News",
             "sso": [{"provider": "google", "account": "sam@gmail.example"}]})
+    popup = w.popup_tab()
+    popup.shows("Bank")
+    for text, hit, miss in (("google", "News", "Bank"), ("sam@gmail", "News", "Bank"), ("bank", "Bank", "News")):
+        popup.type("input[type=search]", text)
+        wait(lambda: hit in popup.body() and miss not in popup.body(), what="search " + text)
+    w.close(popup)
     w.tab.go(w.url("/login", "github.com"))
     popup = w.action_popup()
     popup.shows("For this page")

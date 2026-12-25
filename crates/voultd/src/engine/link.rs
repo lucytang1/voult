@@ -2,7 +2,7 @@
 //! engine publishes what may run ([`Peers`], [`Wanted`]) and sends commands;
 //! the runtime does the I/O and reports back through [`Peer`] jobs.
 
-use logger::{Metadata, metadata};
+use logger::Metadata;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use voult_core::VaultId;
@@ -15,15 +15,21 @@ use voult_sync::mailbox::State as MailboxState;
 use voult_sync::signin::Secret;
 use voult_sync::{Own, Peers};
 
-use super::{
-    AppReply, ConnId, Disk, Engine, LOG, Peer, Phase, fail, invalid, locked, no_vault, removed,
-    storage,
-};
+use super::{AppReply, ConnId, Disk, Engine, LOG, Peer, Phase, fail, locked, removed};
 
 /// The name the mailbox connection is sealed under.
 const SECRET: &str = "mailbox";
 /// What the mailbox loop knows of each pack (not secret).
 pub(super) const PACKS: &str = "mailbox";
+
+/// A checked `PrepareRestore`.
+pub(crate) struct Restore {
+    pub file: RecoveryFile,
+    pub device_name: String,
+    pub password: Text,
+    /// Go ahead although part of the vault is missing.
+    pub partial: bool,
+}
 
 /// Work the runtime does for the engine.
 pub(crate) enum NetCommand {
@@ -62,10 +68,7 @@ pub(crate) enum NetCommand {
     },
     Restore {
         conn: ConnId,
-        vault_id: VaultId,
-        secret: RecoverySecret,
-        device_name: String,
-        password: Text,
+        wanted: Restore,
         reply: AppReply,
     },
 }
@@ -417,35 +420,26 @@ impl Engine {
         recovery::parse(file).map_err(|error| fail(Code::RecoveryFile, error.to_string()))
     }
 
-    pub(super) fn prepare_restore(
-        &mut self,
-        conn: ConnId,
+    pub(super) fn restore_wanted(
+        &self,
         file: &[u8],
         device_name: String,
         password: Text,
-        reply: AppReply,
-    ) {
-        let checked = (|| {
-            if self.disk.is_some() {
-                return Err(fail(
-                    Code::VaultExists,
-                    "This computer already has a vault.",
-                ));
-            }
-            super::app::check_new_password(password.expose())?;
-            self.restorable(file)
-        })();
-        match checked {
-            Ok(file) => self.net.send(NetCommand::Restore {
-                conn,
-                vault_id: file.vault_id,
-                secret: file.secret,
-                device_name,
-                password,
-                reply,
-            }),
-            Err(error) => drop(reply.send(Err(error))),
+        partial: bool,
+    ) -> Result<Restore, Error> {
+        if self.disk.is_some() {
+            return Err(fail(
+                Code::VaultExists,
+                "This computer already has a vault.",
+            ));
         }
+        super::app::check_new_password(password.expose())?;
+        Ok(Restore {
+            file: self.restorable(file)?,
+            device_name,
+            password,
+            partial,
+        })
     }
 
     pub(crate) fn report_joinable(&mut self, until_ms: Option<u64>) {
@@ -510,42 +504,5 @@ impl Engine {
         self.net.last_ms = None;
         self.net.mailbox = MailboxState::Starting;
         self.end_inviting();
-    }
-
-    /// Only on a removed computer: deletes its vault and every trace of it.
-    pub(super) fn start_over(&mut self) -> Result<(), Error> {
-        match self.disk.as_ref().map(|d| &d.phase) {
-            Some(Phase::Removed(_)) => {}
-            None => return Err(no_vault()),
-            Some(_) => return Err(invalid("This computer was not removed.")),
-        }
-        let path = self
-            .disk
-            .as_ref()
-            .map(|d: &Disk| d.store.path().to_owned())
-            .ok_or_else(no_vault)?;
-        self.forget_sync();
-        self.net.unsealed = false;
-        // Closed before the files go.
-        self.disk = None;
-        let name = path.file_name().unwrap_or_default().to_os_string();
-        // The database first: without it nothing of the rest is read again.
-        for suffix in ["", "-wal", "-shm", ".tmp"] {
-            let mut file = name.clone();
-            file.push(suffix);
-            match std::fs::remove_file(path.with_file_name(file)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    LOG.error(
-                        format!("cannot delete the old vault: {error}"),
-                        metadata! { "part" => suffix },
-                    );
-                    return Err(storage(&error.into()));
-                }
-                _ => {}
-            }
-        }
-        LOG.log("removed vault deleted", Metadata::new());
-        self.emit(Event::Locked);
-        Ok(())
     }
 }

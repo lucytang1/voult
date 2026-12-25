@@ -1,5 +1,5 @@
-//! `--install`, `--uninstall` and `--status`: the per-user host manifest in each
-//! browser's `NativeMessagingHosts` directory.
+//! `--install`, `--uninstall`, `--status` and `--refresh`: the per-user host
+//! manifest in each browser's `NativeMessagingHosts` directory.
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
@@ -17,29 +17,54 @@ const NAME: &str = "app.voult.host";
 const DESCRIPTION: &str = "Voult password manager";
 const BINARY: &str = "voult-browser-host";
 
-/// Id, directory under the config home, Snap name, Flatpak id.
-const BROWSERS: &[(&str, &str, Option<&str>, &str)] = &[
-    ("chrome", "google-chrome", None, "com.google.Chrome"),
+/// Id, directory under the config home, Snap name, Flatpak id, and where under
+/// `/etc` the package puts a manifest for all users.
+type Known = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    Option<&'static str>,
+);
+
+const BROWSERS: &[Known] = &[
+    (
+        "chrome",
+        "google-chrome",
+        None,
+        "com.google.Chrome",
+        Some("opt/chrome"),
+    ),
     (
         "chromium",
         "chromium",
         Some("chromium"),
         "org.chromium.Chromium",
+        Some("chromium"),
     ),
     (
         "brave",
         "BraveSoftware/Brave-Browser",
         Some("brave"),
         "com.brave.Browser",
+        None,
     ),
-    ("edge", "microsoft-edge", None, "com.microsoft.Edge"),
-    ("vivaldi", "vivaldi", Some("vivaldi"), "com.vivaldi.Vivaldi"),
+    ("edge", "microsoft-edge", None, "com.microsoft.Edge", None),
+    (
+        "vivaldi",
+        "vivaldi",
+        Some("vivaldi"),
+        "com.vivaldi.Vivaldi",
+        None,
+    ),
 ];
 
 struct Browser {
     name: &'static str,
     /// Its user data directory; `None` without a home directory.
     dir: Option<PathBuf>,
+    /// The package's manifest for this browser, where it has a place for one.
+    system: Option<PathBuf>,
     sandboxed: Vec<&'static str>,
 }
 
@@ -63,13 +88,13 @@ pub(crate) fn absolute(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn browsers() -> Vec<Browser> {
+fn browsers(etc: &Path) -> Vec<Browser> {
     let home = absolute("HOME");
     let config = absolute("XDG_CONFIG_HOME").or_else(|| Some(home.as_ref()?.join(".config")));
     let has = |path: String| home.as_ref().is_some_and(|h| h.join(path).is_dir());
     BROWSERS
         .iter()
-        .map(|&(name, dir, snap, flatpak)| {
+        .map(|&(name, dir, snap, flatpak, system)| {
             let mut sandboxed = Vec::new();
             if snap.is_some_and(|s| has(format!("snap/{s}"))) {
                 sandboxed.push("snap");
@@ -80,31 +105,54 @@ fn browsers() -> Vec<Browser> {
             Browser {
                 name,
                 dir: config.as_ref().map(|c| c.join(dir)),
+                system: system.map(|under| {
+                    etc.join(under)
+                        .join("native-messaging-hosts")
+                        .join(format!("{NAME}.json"))
+                }),
                 sandboxed,
             }
         })
         .collect()
 }
 
-/// Whether the file at `path` is one we wrote, perhaps for another build of us.
-/// `None` when there is nothing there.
-fn ours(path: &Path) -> io::Result<Option<bool>> {
+/// What is at a manifest's path.
+enum At {
+    Nothing,
+    Theirs,
+    /// One we wrote, perhaps for another build of us, and the program it names.
+    Ours(PathBuf),
+}
+
+fn at(path: &Path) -> io::Result<At> {
     let found = match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(At::Nothing),
         other => other?,
     };
     // A link or anything else was put there by someone else.
     if !found.is_file() {
-        return Ok(Some(false));
+        return Ok(At::Theirs);
     }
     let manifest: Value = serde_json::from_slice(&fs::read(path)?).unwrap_or_default();
-    Ok(Some(
-        manifest["name"] == NAME
-            && manifest["description"] == DESCRIPTION
-            && manifest["path"]
-                .as_str()
-                .is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == BINARY)),
-    ))
+    let binary = manifest["path"].as_str().map(PathBuf::from);
+    Ok(match binary {
+        Some(binary)
+            if manifest["name"] == NAME
+                && manifest["description"] == DESCRIPTION
+                && binary.file_name().is_some_and(|n| n == BINARY) =>
+        {
+            At::Ours(binary)
+        }
+        _ => At::Theirs,
+    })
+}
+
+/// The program the package's manifest names, if it has one for this browser.
+fn packaged(browser: &Browser) -> Option<PathBuf> {
+    match at(browser.system.as_deref()?) {
+        Ok(At::Ours(binary)) => Some(binary),
+        _ => None,
+    }
 }
 
 fn not_ours() -> io::Error {
@@ -112,7 +160,7 @@ fn not_ours() -> io::Error {
 }
 
 fn install(path: &Path, binary: &str) -> io::Result<()> {
-    if ours(path)? == Some(false) {
+    if matches!(at(path)?, At::Theirs) {
         return Err(not_ours());
     }
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -130,6 +178,10 @@ fn install(path: &Path, binary: &str) -> io::Result<()> {
         "type": "stdio",
         "allowed_origins": origins,
     });
+    let text = format!("{manifest:#}\n");
+    if fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok(());
+    }
     // Written beside it and renamed, so a browser never reads half a manifest.
     // A crashed run may have left one behind under the same pid.
     let now = SystemTime::now()
@@ -148,7 +200,7 @@ fn install(path: &Path, binary: &str) -> io::Result<()> {
     // Set afterwards, so the umask has no say.
     let written = file
         .set_permissions(Permissions::from_mode(0o644))
-        .and_then(|()| writeln!(file, "{manifest:#}"))
+        .and_then(|()| file.write_all(text.as_bytes()))
         // Or a power cut can leave an empty file, which is then not "ours".
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&temporary, path));
@@ -159,10 +211,10 @@ fn install(path: &Path, binary: &str) -> io::Result<()> {
 }
 
 fn uninstall(path: &Path) -> io::Result<()> {
-    match ours(path)? {
-        Some(true) => fs::remove_file(path),
-        Some(false) => Err(not_ours()),
-        None => Ok(()),
+    match at(path)? {
+        At::Ours(_) => fs::remove_file(path),
+        At::Theirs => Err(not_ours()),
+        At::Nothing => Ok(()),
     }
 }
 
@@ -170,13 +222,19 @@ fn status(browsers: &[Browser]) -> Value {
     let rows: Vec<Value> = browsers
         .iter()
         .map(|b| {
-            let installed = b
-                .manifest()
-                .is_some_and(|path| matches!(ours(&path), Ok(Some(true))));
+            let system = packaged(b);
+            // The browser reads the user's manifest before the package's.
+            let used = match b.manifest().map(|path| at(&path)) {
+                Some(Ok(At::Ours(binary))) => Some(binary),
+                Some(Ok(At::Nothing)) => system.clone(),
+                _ => None,
+            };
             json!({
                 "name": b.name,
                 "found": b.found(),
-                "installed": installed,
+                "installed": used.is_some(),
+                "system": system.is_some(),
+                "missing": used.filter(|binary| !binary.is_file()),
                 "sandboxed": b.sandboxed,
             })
         })
@@ -184,28 +242,58 @@ fn status(browsers: &[Browser]) -> Value {
     json!({ "browsers": rows })
 }
 
-/// `args` starts with the command. All three print the status afterwards.
+/// Gives a browser the package does not cover our own manifest, and takes away
+/// one that would shadow the package's. Someone else's manifest stays.
+fn refresh(browser: &Browser, path: &Path, binary: Option<&str>) -> io::Result<()> {
+    if matches!(at(path)?, At::Theirs) {
+        return Ok(());
+    }
+    if packaged(browser).is_some_and(|binary| binary.is_file()) {
+        uninstall(path)
+    } else {
+        install(path, binary.ok_or_else(unknown_binary)?)
+    }
+}
+
+fn unknown_binary() -> io::Error {
+    io::Error::other("cannot tell where this program is")
+}
+
+/// `args` starts with the command. All of them print the status afterwards.
 pub fn run(args: &[OsString]) -> ExitCode {
-    let (command, browsers) = match args {
-        [command] => (command, browsers()),
-        [command, flag, dir] if flag == "--browser-dir" => {
-            let Ok(dir) = std::path::absolute(dir) else {
-                log(format_args!("--browser-dir needs a directory"));
-                return ExitCode::FAILURE;
-            };
-            let custom = Browser {
-                name: "custom",
-                dir: Some(dir),
-                sandboxed: Vec::new(),
-            };
-            (command, vec![custom])
+    let usage = || {
+        log(format_args!(
+            "usage: --install | --uninstall | --status | --refresh \
+             [--browser-dir <path>] [--system-dir <path>]"
+        ));
+        ExitCode::FAILURE
+    };
+    let Some((command, mut flags)) = args.split_first() else {
+        return usage();
+    };
+    let (mut custom, mut etc) = (None, PathBuf::from("/etc"));
+    while let [flag, value, rest @ ..] = flags {
+        let Ok(value) = std::path::absolute(value) else {
+            return usage();
+        };
+        match flag.to_str() {
+            Some("--browser-dir") => custom = Some(value),
+            Some("--system-dir") => etc = value,
+            _ => return usage(),
         }
-        _ => {
-            log(format_args!(
-                "usage: --install | --uninstall | --status [--browser-dir <path>]"
-            ));
-            return ExitCode::FAILURE;
-        }
+        flags = rest;
+    }
+    if !flags.is_empty() {
+        return usage();
+    }
+    let browsers = match custom {
+        Some(dir) => vec![Browser {
+            name: "custom",
+            dir: Some(dir),
+            system: None,
+            sandboxed: Vec::new(),
+        }],
+        None => browsers(&etc),
     };
     // No home to look in: saying "done" would be a lie.
     if browsers.iter().all(|browser| browser.dir.is_none()) {
@@ -219,12 +307,13 @@ pub fn run(args: &[OsString]) -> ExitCode {
         let Some(path) = browser.manifest() else {
             continue;
         };
+        // `--browser-dir` names a directory to use even before the browser has.
+        let wanted = browser.found() || browser.name == "custom";
         let done = match command.to_str().unwrap_or_default() {
-            // `--browser-dir` names a directory to use even before the browser has.
-            "--install" if browser.found() || browser.name == "custom" => match binary {
-                Some(binary) => install(&path, binary),
-                None => Err(io::Error::other("cannot tell where this program is")),
-            },
+            "--install" if wanted => binary
+                .ok_or_else(unknown_binary)
+                .and_then(|binary| install(&path, binary)),
+            "--refresh" if wanted => refresh(browser, &path, binary),
             // Also where the browser seems to be gone.
             "--uninstall" => uninstall(&path),
             _ => Ok(()),

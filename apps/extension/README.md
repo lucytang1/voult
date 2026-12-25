@@ -56,8 +56,8 @@ the unlock and approval windows. Only "This computer was removed" uses
   document that was there at the click. A `ping` to that document precedes the
   request to the daemon. No `webNavigation` permission is needed for either.
 - Nothing is filled on load and nothing is submitted.
-- Our buttons act only on a trusted click that hit them while
-  `IntersectionObserver` v2 reported them visible and uncovered, and where we
+- Our buttons act only on a trusted click (a pointer click must have hit them)
+  while `IntersectionObserver` v2 reported them visible and uncovered, and where we
   put them, unmoved for 300 ms. Positions are set inside the shadow root.
 - Suggestions and capture need a real click or key press
   (`navigator.userActivation`): a page's own `focus()` and `requestSubmit()`
@@ -67,9 +67,15 @@ the unlock and approval windows. Only "This computer was removed" uses
 - Locking takes suggestions and save cards off every page.
 - Storage holds `browserSecret` (local) and the folder filter's id (session).
   Nothing else: no titles, usernames, addresses or folder names.
-- Captured passwords live in worker memory: at most 30 minutes, gone with the
-  tab, offered after unlock if Voult was locked.
+- Captured passwords live in worker memory: dropped after 30 minutes, gone with
+  the tab, offered after unlock if Voult was locked.
 - `content.js` is one file with no imports (`scripts/check-content-iife.mjs`).
+- A username, password or account longer than the daemon takes (1000, 10,000
+  and 320 characters) is not sent, never cut. The content script and the worker
+  both check, so no page fills the host's 1 MiB message. No title comes from a
+  page.
+- The popup searches the logins itself: title, username and address first, then
+  SSO provider and account.
 
 ## Known limits
 
@@ -77,11 +83,12 @@ the unlock and approval windows. Only "This computer was removed" uses
   hostile page, which cannot reach the content script) can send the messages a
   click would send. For "Use here?" that means: after asking for suggestions
   itself, it can fill a login saved for a related site (same registrable domain)
-  and have the address recorded, without a click. It cannot be prevented inside
-  the page. The worker narrows it: only a login it just listed as related to that
-  same document, once, and only while the tab is the active one. It never reaches
-  logins of unrelated sites. The same process can of course read whatever Voult
-  fills into its own page.
+  and have the address recorded, without a click. It can also save or change
+  logins for its own site. None of this can be prevented inside the page. The
+  worker narrows "Use here?": only a login it listed as related to that same
+  document in the last 10 minutes, once, and only while the tab is the active
+  one. It never reaches logins of unrelated sites. The same process can of
+  course read whatever Voult fills into its own page.
 
 ## Manual checks
 

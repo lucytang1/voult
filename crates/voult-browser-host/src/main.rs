@@ -66,11 +66,11 @@ fn main() -> ExitCode {
     }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|a| a.to_str()) {
-        Some("--install" | "--uninstall" | "--status") => install::run(&args),
+        Some("--install" | "--uninstall" | "--status" | "--refresh") => install::run(&args),
         Some(origin) if allowed(origin) => bridge::run(),
         _ => {
             log(format_args!(
-                "not started by the Voult extension; use --install, --uninstall or --status"
+                "not started by the Voult extension; use --install, --uninstall, --status or --refresh"
             ));
             ExitCode::FAILURE
         }

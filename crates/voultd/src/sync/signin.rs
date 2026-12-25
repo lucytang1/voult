@@ -15,10 +15,15 @@ use voult_sync::{Log, Own, Received};
 use zeroize::Zeroizing;
 
 use super::{LOG, Task, error};
-use crate::engine::{AppReply, Peer};
+use crate::engine::{AppReply, Peer, incomplete};
 
 /// Frame bytes a restore takes from a mailbox at most.
 const MAX_LOG: usize = 256 * 1024 * 1024;
+/// Rounds a restore makes at most.
+const ROUNDS: u32 = 16;
+/// Of those, how many may leave a file unread. The mailbox says when it is due
+/// again: at once, then after 5, 10 and 20 seconds.
+const UNREAD_ROUNDS: u32 = 4;
 
 /// The sign-in under way. A new one replaces it.
 pub(super) struct SignIn {
@@ -50,16 +55,14 @@ impl SignIn {
     }
 
     pub fn app(&self, provider: Provider) -> Result<signin::App, Error> {
-        let kind = match provider {
-            Provider::Drive => signin::Provider::Drive,
-            Provider::Dropbox => signin::Provider::Dropbox,
+        let (kind, name) = match provider {
+            Provider::Drive => (signin::Provider::Drive, "Google Drive"),
+            Provider::Dropbox => (signin::Provider::Dropbox, "Dropbox"),
             Provider::Folder => return Err(error(Code::Invalid, "A folder has no sign-in.")),
         };
-        let mut app = signin::App::configured(kind).ok_or_else(|| {
-            error(
-                Code::Invalid,
-                "This build of Voult cannot connect to that service.",
-            )
+        let mut app = signin::App::configured(kind).ok_or_else(|| Error {
+            code: Code::Invalid,
+            message: format!("{name} is not available in this build of Voult."),
         })?;
         if let Some(base) = &self.cloud {
             let drive = provider == Provider::Drive;
@@ -179,6 +182,8 @@ struct Collect(Arc<Mutex<Held>>);
 struct Held {
     frames: HashMap<FrameHash, Vec<u8>>,
     bytes: usize,
+    /// Something was left out for being over [`MAX_LOG`].
+    full: bool,
 }
 
 impl Log for Collect {
@@ -211,18 +216,27 @@ impl Log for Collect {
             let Ok(frame) = Frame::parse(bytes) else {
                 continue;
             };
-            if held.bytes < MAX_LOG && !held.frames.contains_key(&frame.hash()) {
-                held.bytes += frame.bytes().len();
-                received.added += 1;
-                held.frames.insert(frame.hash(), frame.into_bytes());
+            if held.frames.contains_key(&frame.hash()) {
+                continue;
             }
+            if held.bytes >= MAX_LOG {
+                held.full = true;
+                continue;
+            }
+            held.bytes += frame.bytes().len();
+            received.added += 1;
+            held.frames.insert(frame.hash(), frame.into_bytes());
         }
         received
     }
 }
 
 /// Every frame of one vault in the mailbox.
-pub(super) async fn download(mailbox: &AnyMailbox, vault: VaultId) -> Result<Vec<Frame>, Error> {
+pub(super) async fn download(
+    mailbox: &AnyMailbox,
+    vault: VaultId,
+    partial: bool,
+) -> Result<Vec<Frame>, Error> {
     let failed = |why: MailboxError| match why {
         MailboxError::SignIn => error(Code::SignIn, "Sign in again."),
         _ => error(Code::Offline, "Voult could not read the mailbox."),
@@ -253,17 +267,41 @@ pub(super) async fn download(mailbox: &AnyMailbox, vault: VaultId) -> Result<Vec
     };
     let log = Collect::default();
     let mut knowledge = Knowledge::default();
-    for _ in 0..16 {
+    let mut unread_rounds = 0;
+    let mut complete = false;
+    for _ in 0..ROUNDS {
         let outcome = mailbox::round(mailbox, &log, &own, &mut knowledge)
             .await
             .map_err(failed)?;
-        if !outcome.again {
+        if outcome.unread == 0 {
+            complete = !outcome.again;
+            if complete {
+                break;
+            }
+            continue;
+        }
+        unread_rounds += 1;
+        if unread_rounds == UNREAD_ROUNDS {
             break;
         }
+        tokio::time::sleep(outcome.retry.unwrap_or_default()).await;
     }
-    let frames = log.0.lock().map(|mut s| std::mem::take(&mut s.frames));
-    Ok(frames
-        .unwrap_or_default()
+    let held = log.0.lock().map(|mut s| std::mem::take(&mut *s));
+    let held = held.unwrap_or_default();
+    if held.full {
+        return Err(error(Code::Invalid, "This vault is too large to restore."));
+    }
+    if !complete {
+        LOG.warn(
+            "could not read the whole vault from the mailbox",
+            Metadata::new(),
+        );
+        if !partial {
+            return Err(incomplete());
+        }
+    }
+    Ok(held
+        .frames
         .into_values()
         .filter_map(|bytes| Frame::parse(bytes).ok())
         .collect())

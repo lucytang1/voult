@@ -143,6 +143,9 @@ def vault_flow(host, runtime):
     check("an unknown browser needs approval",
           result.get("Err", {}).get("code") == "needs_approval", result)
     asked = app.event("browser_request")
+    # What the daemon saw itself: the program that started the helper.
+    check("the prompt names the asking program",
+          asked.get("program") == os.path.realpath(sys.executable), asked)
     app.ask("answer_browser", browser=asked["browser"], allow=True)
     check("approval reaches the extension",
           host.next() == {"event": {"event": "browser_approved"}})
@@ -257,12 +260,83 @@ def run(root, daemon):
                 pass
 
 
+def until(what, ready):
+    end = time.monotonic() + 10
+    while not ready():
+        check(what, time.monotonic() < end, "not within 10 s")
+        time.sleep(0.05)
+
+
+def manifests(root):
+    """A daemon outside `target/` sets up the browsers the package does not cover."""
+    # Outside /tmp, which is in RAM: the debug daemon is large. A hard link
+    # costs nothing where the file system is the same.
+    cache = os.path.expanduser("~/.cache/voult-build/d-daemon")
+    os.makedirs(cache, exist_ok=True)
+    installed = tempfile.mkdtemp(prefix="installed-", dir=cache)
+    daemon = None
+    try:
+        for source in (DAEMON, HOST):
+            copy = os.path.join(installed, os.path.basename(source))
+            try:
+                os.link(source, copy)
+            except OSError:
+                shutil.copy2(source, copy)
+        helper = os.path.join(os.path.realpath(installed), "voult-browser-host")
+        for name, program in (("target", DAEMON),
+                              ("installed", os.path.join(installed, "voultd"))):
+            home = os.path.join(root, name)
+            runtime = os.path.join(home, "run")
+            brave = os.path.join(home, ".config/BraveSoftware/Brave-Browser")
+            os.makedirs(brave)
+            os.mkdir(runtime, 0o700)
+            manifest = os.path.join(brave, "NativeMessagingHosts/app.voult.host.json")
+            daemon = subprocess.Popen([program], stderr=subprocess.DEVNULL, env={
+                "PATH": "/usr/bin:/bin",
+                "HOME": home,
+                "XDG_RUNTIME_DIR": runtime,
+                "VOULT_DATA_DIR": os.path.join(home, "data"),
+                "VOULT_APP": "/bin/false",
+                "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
+                "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent",
+            })
+            until("the daemon listens", lambda: os.path.exists(
+                os.path.join(runtime, "voult/daemon.sock")))
+            if name == "installed":
+                until("a manifest at start", lambda: os.path.exists(manifest))
+                with open(manifest) as file:
+                    check("it names the helper beside the daemon",
+                          json.load(file)["path"] == helper)
+            app = App(runtime, subscribe=False)
+            app.ask("prepare_vault", name="Test", device_name="Here", password=PASSWORD)
+            app.ask("commit_setup")
+            if name == "installed":
+                os.remove(manifest)
+            app.ask("browsers")
+            if name == "installed":
+                until("and again when the app asks for browsers",
+                      lambda: os.path.exists(manifest))
+            else:
+                time.sleep(1)
+                check("a build in target/ touches no browser",
+                      not os.path.exists(os.path.dirname(manifest)))
+            app.sock.close()
+            daemon.terminate()
+            daemon.wait(30)
+    finally:
+        if daemon and daemon.poll() is None:
+            daemon.kill()
+            daemon.wait()
+        shutil.rmtree(installed, ignore_errors=True)
+
+
 def main():
     base = "/tmp/claude-1000/voult/m4-host"
     os.makedirs(base, exist_ok=True)
     root = tempfile.mkdtemp(prefix="run-", dir=base)
     try:
         run(root, [DAEMON])
+        manifests(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

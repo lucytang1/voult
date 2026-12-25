@@ -19,7 +19,9 @@ use voult_store::{LocalKeys, NewVault, Store};
 
 use super::*;
 
+mod asked;
 mod net;
+mod remove;
 mod wire;
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -601,20 +603,23 @@ fn passwords_and_recovery_files() {
         current: Text::new(current),
         new: Text::new(new),
     };
-    assert_eq!(t.code(change("wrong", "next")), Code::WrongPassword);
+    assert_eq!(t.code(change("wrong", "the next one")), Code::WrongPassword);
     assert_eq!(t.code(change(PASSWORD, "")), Code::Invalid);
-    t.done(change(PASSWORD, "second"));
+    t.done(change(PASSWORD, "second one"));
     t.lock();
-    assert_eq!(t.code(change("second", "x")), Code::Locked);
+    assert_eq!(t.code(change("second one", "long enough")), Code::Locked);
     assert_eq!(t.unlock(PASSWORD).unwrap_err().code, Code::WrongPassword);
 
     let reset = |file: &[u8], new: &str| R::ResetPassword {
         file: Bytes::new(file.to_vec()),
         new: Text::new(new),
     };
-    assert_eq!(t.code(reset(b"nonsense", "x")), Code::RecoveryFile);
+    assert_eq!(
+        t.code(reset(b"nonsense", "long enough")),
+        Code::RecoveryFile
+    );
     let (_stranger, other) = T::created();
-    assert_eq!(t.code(reset(&other, "x")), Code::RecoveryFile);
+    assert_eq!(t.code(reset(&other, "long enough")), Code::RecoveryFile);
     // The same refusals before a new password is typed, changing nothing.
     let check = |file: &[u8]| R::CheckRecoveryFile {
         file: Bytes::new(file.to_vec()),
@@ -623,11 +628,11 @@ fn passwords_and_recovery_files() {
     assert_eq!(t.code(check(&other)), Code::RecoveryFile);
     t.done(check(&file));
     assert_eq!(t.state(), VaultState::Locked);
-    t.done(reset(&file, "third"));
+    t.done(reset(&file, "third one"));
     assert_eq!(t.state(), VaultState::Unlocked);
-    t.done(reset(&file, "fourth"));
+    t.done(reset(&file, "fourth one"));
     t.lock();
-    t.unlock("fourth").unwrap();
+    t.unlock("fourth one").unwrap();
     assert!(t.status().notices.is_empty());
 
     let rotate = |old: Option<&[u8]>| R::PrepareRecoveryFile {
@@ -658,10 +663,10 @@ fn passwords_and_recovery_files() {
     assert_eq!(t.code(rotate(Some(&new))), Code::RecoveryFile);
     t.lock();
     // Says what to do: the user may well have both files at hand.
-    let refused = t.app(reset(&file, "x")).unwrap_err();
+    let refused = t.app(reset(&file, "long enough")).unwrap_err();
     assert_eq!(refused.code, Code::RecoveryFile);
     assert!(refused.message.contains("newer"), "{}", refused.message);
-    t.done(reset(&newer, "fifth"));
+    t.done(reset(&newer, "fifth one"));
     assert_eq!(t.reveal(id, "password", 0), "pw");
 }
 
@@ -694,7 +699,7 @@ fn changes_from_another_computer() {
     let id = a.login("A", "u", "pw", "https://a.example");
     a.done(R::ChangePassword {
         current: Text::new(PASSWORD),
-        new: Text::new("second"),
+        new: Text::new("second one"),
     });
     b.receive_from(&a);
     assert_eq!(b.reveal(id, "password", 0), "pw");
@@ -703,19 +708,19 @@ fn changes_from_another_computer() {
     };
     assert!(b.status().notices.contains(&changed));
     b.lock();
-    b.unlock("second").unwrap();
+    b.unlock("second one").unwrap();
 
     // A locked computer keeps the old password until it has been unlocked once.
     a.done(R::ChangePassword {
-        current: Text::new("second"),
-        new: Text::new("third"),
+        current: Text::new("second one"),
+        new: Text::new("third one"),
     });
     b.lock();
     b.receive_from(&a);
-    assert_eq!(b.unlock("third").unwrap_err().code, Code::WrongPassword);
-    b.unlock("second").unwrap();
+    assert_eq!(b.unlock("third one").unwrap_err().code, Code::WrongPassword);
+    b.unlock("second one").unwrap();
     b.lock();
-    b.unlock("third").unwrap();
+    b.unlock("third one").unwrap();
 
     // A rotated recovery file is announced, and opens the other computer.
     let new = match a.app(R::PrepareRecoveryFile { old: None }).unwrap() {
@@ -732,7 +737,7 @@ fn changes_from_another_computer() {
     b.lock();
     b.done(R::ResetPassword {
         file: Bytes::new(new),
-        new: Text::new("third"),
+        new: Text::new("third one"),
     });
 }
 
@@ -762,7 +767,7 @@ fn removal_and_taking_back_control() {
     assert_eq!(b.unlock(PASSWORD).unwrap_err().code, Code::NotMember);
     let reset = R::ResetPassword {
         file: Bytes::new(file.clone()),
-        new: Text::new("x"),
+        new: Text::new("long enough"),
     };
     assert_eq!(b.code(reset), Code::NotMember);
     let b = b.restart();
@@ -1069,13 +1074,25 @@ fn browser_requests() {
     })
     .unwrap();
     assert!(matches!(check(exact, "kim", "pw"), b::SaveOffer::Nothing));
-    assert!(matches!(
-        t.browser(b::Request::Search {
-            text: "SHOP".into(),
-            page: 0
-        }),
-        Ok(b::Reply::Search { items, more: false }) if items.len() == 1
-    ));
+    let found = |text: &str| -> Vec<ItemId> {
+        let text = text.into();
+        match t.browser(b::Request::Search { text, page: 0 }).unwrap() {
+            b::Reply::Search { items, more: false } => items.iter().map(|l| l.item).collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(found("SHOP").len(), 1);
+    // Every address counts, not only the first; a sign-in method comes last.
+    let several = t.login("Zeta", "u", "pw", "https://first.example");
+    let urls = ["https://first.example", "https://mygoogle.example"].map(String::from);
+    let input = Input::Urls(urls.to_vec());
+    t.app(R::Save {
+        item: Some(several),
+        fields: [("urls".to_owned(), input)].into(),
+    })
+    .unwrap();
+    assert_eq!(found(" Google "), [several, method]);
+    assert_eq!(found("kim@gmail"), [method]);
     assert!(matches!(
         t.browser(b::Request::Reveal {
             item: id,
@@ -1499,7 +1516,8 @@ fn an_export_fills_a_new_vault_with_what_was_in_the_old_one() {
         Reply::Folder(id) => id,
         other => panic!("{other:?}"),
     };
-    let folders = [folder("Personal"), folder("Travail, \"été\" 東京")];
+    // "Personal" is there from the start.
+    let folders = [a.list().folders[0].id, folder("Travail, \"été\" 東京")];
     for i in 0..500 {
         let title = format!("T{i} ü, \"q\" 鍵");
         let mut list = vec![("title", text(&title))];

@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -14,6 +14,7 @@ const MANIFEST: &str = "NativeMessagingHosts/app.voult.host.json";
 fn run(home: &Path, args: &[&str]) -> (bool, Value) {
     let output = Command::new(HOST)
         .args(args)
+        .args(["--system-dir", "etc"])
         .env_clear()
         .env("HOME", home)
         .current_dir(home)
@@ -42,12 +43,14 @@ fn install_status_and_uninstall() {
     assert!(ok);
     assert_eq!(
         row(&status, "chrome"),
-        json!({ "name": "chrome", "found": true, "installed": true, "sandboxed": [] })
+        json!({ "name": "chrome", "found": true, "installed": true, "system": false,
+                "missing": null, "sandboxed": [] })
     );
     assert_eq!(row(&status, "brave")["sandboxed"], json!(["flatpak"]));
     assert_eq!(
         row(&status, "chromium"),
-        json!({ "name": "chromium", "found": false, "installed": false, "sandboxed": ["snap"] })
+        json!({ "name": "chromium", "found": false, "installed": false, "system": false,
+                "missing": null, "sandboxed": ["snap"] })
     );
     assert!(!config.join("chromium").exists());
     for sandbox in ["snap/chromium", ".var/app/com.brave.Browser"] {
@@ -100,6 +103,99 @@ fn other_manifests_are_left_alone() {
             assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
         }
     }
+}
+
+/// The package's manifest for Chrome or Chromium, as the .deb lays it out.
+fn packaged(home: &Path, dir: &str, binary: &str) {
+    let dir = home.join("etc").join(dir).join("native-messaging-hosts");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "name": "app.voult.host",
+        "description": "Voult password manager",
+        "path": binary,
+    });
+    fs::write(dir.join("app.voult.host.json"), manifest.to_string()).unwrap();
+}
+
+#[test]
+fn status_reads_the_packages_manifests_and_names_a_missing_binary() {
+    let home = Temp::new();
+    fs::create_dir_all(home.0.join(".config/google-chrome")).unwrap();
+    packaged(&home.0, "opt/chrome", HOST);
+    packaged(&home.0, "chromium", "/gone/voult-browser-host");
+
+    let (ok, status) = run(&home.0, &["--status"]);
+    assert!(ok);
+    let chrome = row(&status, "chrome");
+    assert_eq!(
+        (&chrome["installed"], &chrome["system"], &chrome["missing"]),
+        (&json!(true), &json!(true), &Value::Null)
+    );
+    assert_eq!(
+        row(&status, "chromium")["missing"],
+        "/gone/voult-browser-host"
+    );
+    assert_eq!(row(&status, "brave")["installed"], false);
+
+    // The user's own manifest is the one the browser reads.
+    assert!(run(&home.0, &["--install"]).0);
+    let path = home.0.join(".config/google-chrome").join(MANIFEST);
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["path"] = json!("/old/voult-browser-host");
+    fs::write(&path, manifest.to_string()).unwrap();
+    let (_, status) = run(&home.0, &["--status"]);
+    assert_eq!(row(&status, "chrome")["missing"], "/old/voult-browser-host");
+}
+
+/// What the installed daemon runs.
+#[test]
+fn refresh_covers_what_the_package_does_not() {
+    let home = Temp::new();
+    let config = home.0.join(".config");
+    for dir in [
+        "google-chrome",
+        "chromium",
+        "BraveSoftware/Brave-Browser",
+        "microsoft-edge",
+    ] {
+        fs::create_dir_all(config.join(dir)).unwrap();
+    }
+    fs::create_dir_all(home.0.join("snap/vivaldi")).unwrap();
+    let user = |dir: &str| config.join(dir).join(MANIFEST);
+    // Left from before the package: it would shadow the package's own.
+    assert!(run(&home.0, &["--install"]).0);
+    packaged(&home.0, "opt/chrome", HOST);
+    // A package whose program is gone covers nothing.
+    packaged(&home.0, "chromium", "/gone/voult-browser-host");
+    let brave = fs::read_to_string(user("BraveSoftware/Brave-Browser")).unwrap();
+    fs::write(
+        user("BraveSoftware/Brave-Browser"),
+        brave.replace(
+            env!("CARGO_BIN_EXE_voult-browser-host"),
+            "/old/voult-browser-host",
+        ),
+    )
+    .unwrap();
+    let theirs = r#"{"name":"app.voult.host","path":"/usr/bin/other"}"#;
+    fs::write(user("microsoft-edge"), theirs).unwrap();
+
+    let (ok, status) = run(&home.0, &["--refresh"]);
+    assert!(ok, "someone else's manifest is not a failure");
+    assert!(!user("google-chrome").exists());
+    assert_eq!(row(&status, "chrome")["installed"], true);
+    assert!(user("chromium").is_file());
+    assert_eq!(row(&status, "brave")["missing"], Value::Null);
+    assert_eq!(row(&status, "brave")["installed"], true);
+    assert_eq!(fs::read_to_string(user("microsoft-edge")).unwrap(), theirs);
+    assert!(
+        !config.join("vivaldi").exists()
+            && !home.0.join("snap/vivaldi/NativeMessagingHosts").exists()
+    );
+
+    // Nothing to change: the files are not rewritten.
+    let before = fs::metadata(user("chromium")).unwrap().ino();
+    assert!(run(&home.0, &["--refresh"]).0);
+    assert_eq!(fs::metadata(user("chromium")).unwrap().ino(), before);
 }
 
 #[test]

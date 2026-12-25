@@ -13,7 +13,7 @@ use voult_core::items::normalize_name;
 use voult_core::member::MemberOp;
 use voult_core::ops::Op;
 use voult_core::vault::Vault;
-use voult_proto::app::{Device, Reply, Request, Settings, Status, VaultState};
+use voult_proto::app::{Device, MIN_PASSWORD, Reply, Request, Settings, Status, VaultState};
 use voult_proto::{Code, Error, Event};
 use voult_store::{LocalKeys, StoreError};
 
@@ -25,11 +25,15 @@ use super::{
 
 const MAX_PASSWORD: usize = 10_000;
 
+/// For a password being set. One that exists already is only compared.
 pub(super) fn check_new_password(password: &str) -> Result<(), Error> {
-    if password.is_empty() || password.chars().count() > MAX_PASSWORD {
-        return Err(invalid("Choose a password."));
+    match password.chars().count() {
+        0..MIN_PASSWORD => Err(invalid(format!(
+            "Use at least {MIN_PASSWORD} characters for the password."
+        ))),
+        MIN_PASSWORD..=MAX_PASSWORD => Ok(()),
+        _ => Err(invalid("That password is too long.")),
     }
-    Ok(())
 }
 
 pub(super) fn wrong_password(error: &StoreError) -> Error {
@@ -153,10 +157,9 @@ impl Engine {
             R::SyncNow => self.net.send(NetCommand::SyncNow),
             R::MoveItems { items, folder } => self.move_items(&items, folder)?,
             R::StartOver => self.start_over()?,
-            R::RemoveVaultHere { .. } => return Err(invalid("Not available yet.")),
-            R::NeverSites | R::ForgetNeverSite { .. } => {
-                return Err(invalid("Not available yet."));
-            }
+            R::RemoveVaultHere { vault } => self.remove_vault_here(vault)?,
+            R::NeverSites => return Ok(Reply::NeverSites(self.never_sites()?)),
+            R::ForgetNeverSite { origin } => self.forget_never(&origin)?,
 
             R::PrepareRecoveryFile { old } => {
                 return self.prepare_recovery_file(conn, old.as_ref().map(|b| b.expose()));
@@ -182,7 +185,11 @@ impl Engine {
                 return Ok(Reply::Settings(self.settings()));
             }
             R::SetSettings { settings } => self.set_settings(settings)?,
-            R::Browsers => return Ok(Reply::Browsers(self.browser_list()?)),
+            R::Browsers => {
+                // The user may have installed a browser since the daemon started.
+                crate::manifests::refresh();
+                return Ok(Reply::Browsers(self.browser_list()?));
+            }
             R::AnswerBrowser { browser, allow } => self.answer_browser(&browser, allow)?,
             R::RemoveBrowser { browser } => {
                 let (store, _) = self.open()?;
@@ -283,7 +290,7 @@ impl Engine {
             joining: self.joining.as_ref().map(|j| j.progress.clone()),
             browser: self.prompt.as_ref().map(|p| p.shown()),
             notices,
-            locked_by: None,
+            locked_by: (self.locked_by).filter(|_| self.vault_state() == VaultState::Locked),
             take_back_undone: self.disk.as_ref().is_some_and(|d| d.store.undone()),
         }
     }
@@ -362,6 +369,7 @@ impl Engine {
             return Err(removed());
         }
         disk.phase = Phase::Unlocked(open);
+        self.locked_by = None;
         // Whatever this replaced has just unlocked its pages.
         if let Ok((_, open)) = self.open() {
             open.repin();

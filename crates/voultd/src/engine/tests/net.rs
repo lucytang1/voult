@@ -248,6 +248,30 @@ fn three_computers_through_a_folder() {
 }
 
 #[test]
+fn a_computer_that_asks_while_another_does_gets_its_turn() {
+    let shared = tempfile::tempdir().unwrap();
+    let (a, _file) = T::created();
+    let a = a.online();
+    a.connect_folder(shared.path());
+    wait("backed up", || a.status().sync.state == SyncState::Synced);
+    let b = start_join(shared.path());
+    let first = b.join_request(&a);
+    // Asks, is seen and turned away.
+    let c = start_join(shared.path());
+    for _ in 0..20 {
+        a.done(R::SyncNow);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!matches!(c.joining(), Some(Joining::Compare { .. })));
+    b.done(R::CancelJoin);
+    // No help from `SyncNow` here: the end of the first is what counts.
+    wait("the second is asked about", || {
+        a.status().join.is_some_and(|p| p.session != first)
+    });
+    c.join_request(&a);
+}
+
+#[test]
 fn a_refused_join_and_one_cancelled() {
     let shared = tempfile::tempdir().unwrap();
     let (a, _file) = T::created();
@@ -338,6 +362,7 @@ fn restore_from_the_mailbox() {
         file: Bytes::new(file.to_vec()),
         device_name: "New".into(),
         password: Text::new("a new password"),
+        partial: false,
     };
     let check = |file: &[u8]| R::CheckRecoveryFile {
         file: Bytes::new(file.to_vec()),
@@ -408,6 +433,160 @@ fn restore_from_the_mailbox() {
         let refused = d.app(request).unwrap_err();
         assert_eq!(refused.code, Code::RecoveryFile);
         assert!(refused.message.contains("newest"), "{}", refused.message);
+    }
+}
+
+#[test]
+fn a_restore_writes_part_of_the_log_only_when_told_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path();
+    let (a, file) = T::created();
+    let a = a.online();
+    let packs = || -> Vec<String> {
+        let entries = std::fs::read_dir(folder).unwrap();
+        let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.ends_with(".pack")).collect()
+    };
+    a.connect_folder(folder);
+    wait("all of it is backed up", || packs().len() >= 2);
+    // One pack for each of two later changes.
+    let mut added = Vec::new();
+    for title in ["B", "C"] {
+        let before = packs();
+        a.login(title, "u", "pw", "https://a.example");
+        wait("the change is uploaded", || packs().len() > before.len());
+        added.push(packs().into_iter().find(|n| !before.contains(n)).unwrap());
+    }
+    // `a` keeps its own folder; the restores read copies that are damaged.
+    let copy = || {
+        let copy = tempfile::tempdir().unwrap();
+        for name in packs() {
+            std::fs::copy(folder.join(&name), copy.path().join(&name)).unwrap();
+        }
+        copy
+    };
+    let restore = |partial| R::PrepareRestore {
+        file: Bytes::new(file.clone()),
+        device_name: "New".into(),
+        password: Text::new("a new password"),
+        partial,
+    };
+    let refused = |from: &Path| {
+        let b = fresh().online();
+        b.connect_folder(from);
+        let check = R::CheckRecoveryFile {
+            file: Bytes::new(file.clone()),
+        };
+        for request in [check, restore(false)] {
+            let error = b.app(request).unwrap_err();
+            assert_eq!(error.code, Code::Incomplete, "{}", error.message);
+        }
+        assert_eq!(b.code(R::CommitSetup), Code::Invalid);
+        assert!(!b.dir.join("vault.db").exists());
+        b
+    };
+
+    // A file that does not download, the newest one: nothing else would tell.
+    let unreadable = copy();
+    let pack = unreadable.path().join(&added[1]);
+    let mode =
+        |mode| std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let b = refused(unreadable.path());
+    mode(0o600);
+    b.done(restore(false));
+    b.done(R::CommitSetup);
+    assert_eq!(count(&b), 2);
+    // It may never become readable: what is there can still be had. (A new
+    // copy, as `b` has uploaded the whole log to the last one.)
+    let unreadable = copy();
+    let pack = unreadable.path().join(&added[1]);
+    std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let c = fresh().online();
+    c.connect_folder(unreadable.path());
+    c.done(restore(true));
+    c.done(R::CommitSetup);
+    assert_eq!(count(&c), 1);
+
+    // A file that is gone while later changes build on it.
+    let gap = copy();
+    std::fs::remove_file(gap.path().join(&added[0])).unwrap();
+    let d = refused(gap.path());
+    d.done(restore(true));
+    d.done(R::CommitSetup);
+    // `C` builds on the missing `B`, so neither is there.
+    assert_eq!(count(&d), 0);
+    // Should the missing change turn up after all, both are.
+    std::fs::copy(folder.join(&added[0]), gap.path().join(&added[0])).unwrap();
+    wait("the missing part arrives", || {
+        d.done(R::SyncNow);
+        count(&d) == 2
+    });
+}
+
+#[test]
+fn a_join_that_cannot_read_everything_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path();
+    let (a, _) = T::created();
+    let a = a.online();
+    a.connect_folder(folder);
+    let files = || {
+        std::fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+    };
+    wait("all of it is backed up", || files().count() >= 2);
+    let b = start_join(folder);
+    let session = b.join_request(&a);
+    b.done(R::ConfirmJoin);
+    // What the first computer uploads for the new one does not download.
+    let before: Vec<_> = files().collect();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let new = files().filter(|f| f.extension().is_some_and(|x| x == "pack"));
+                for pack in new.filter(|f| !before.contains(f)) {
+                    let none = std::fs::Permissions::from_mode(0o000);
+                    let _ = std::fs::set_permissions(&pack, none);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        a.done(R::AnswerJoin {
+            session,
+            allow: true,
+        });
+        wait("the new computer gives up", || {
+            matches!(b.joining(), Some(Joining::Failed { .. }))
+        });
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let reason = voult_proto::app::JoinFailure::Offline;
+    assert_eq!(b.joining(), Some(Joining::Failed { reason }));
+    assert!(!b.dir.join("vault.db").exists());
+}
+
+#[test]
+fn a_build_without_a_sign_in_says_so_before_any_browser() {
+    use voult_sync::signin::{App, Provider as Cloud};
+    let t = fresh().online();
+    let providers = [
+        (Provider::Drive, Cloud::Drive, "Google Drive"),
+        (Provider::Dropbox, Cloud::Dropbox, "Dropbox"),
+    ];
+    for (provider, cloud, name) in providers {
+        // Built with an id, or run with one: the sign-in starts instead.
+        if App::configured(cloud).is_some() {
+            continue;
+        }
+        let error = t.app(R::ConnectMailbox { provider }).unwrap_err();
+        let said = format!("{name} is not available in this build of Voult.");
+        assert_eq!(error.message, said);
+        assert_eq!(t.status().sync.signing_in, None);
     }
 }
 

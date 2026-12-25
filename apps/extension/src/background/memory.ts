@@ -58,6 +58,9 @@ export class TabMemory {
     const entry = this.tabs.get(tab) ?? {};
     entry[key] = { value, until: this.now() + TTL[key] } as never;
     this.tabs.set(tab, entry);
+    // Expired values must leave memory even if nothing reads them again.
+    const timer: unknown = setTimeout(() => this.prune(), TTL[key] + 1_000);
+    (timer as { unref?(): void }).unref?.(); // Node only: tests can exit
   }
 
   get<K extends keyof Entries>(tab: number, key: K): Entries[K] | undefined {

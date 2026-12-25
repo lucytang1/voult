@@ -73,8 +73,11 @@ fn page(origin: &str) -> Result<String, Error> {
         .ok_or_else(|| invalid("Voult cannot use this page's address."))
 }
 
+/// What the vault setting for an origin that is never asked about starts with.
+const NEVER: &str = "never/";
+
 fn never_key(origin: &str) -> String {
-    format!("never/{origin}")
+    format!("{NEVER}{origin}")
 }
 
 fn is_never(state: &Folded, origin: &str) -> bool {
@@ -296,6 +299,28 @@ impl Engine {
         Ok(Reply::Done)
     }
 
+    /// The origins of "Never for this site", sorted.
+    pub(super) fn never_sites(&mut self) -> Result<Vec<String>, Error> {
+        let state = self.state()?;
+        Ok(state
+            .settings
+            .keys()
+            .filter_map(|key| key.strip_prefix(NEVER))
+            .filter(|origin| is_never(state, origin))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    pub(super) fn forget_never(&mut self, origin: &str) -> Result<(), Error> {
+        if !is_never(self.state()?, origin) {
+            return Ok(());
+        }
+        self.apply(vec![Op::VaultSet {
+            key: never_key(origin),
+            value: Value::Empty,
+        }])
+    }
+
     fn is_approved(&self, hash: &[u8; 32]) -> Result<bool, Error> {
         let Some(disk) = &self.disk else {
             return Ok(false);
@@ -479,26 +504,36 @@ impl Engine {
     fn search(&mut self, text: &str, page: u32) -> Result<Reply, Error> {
         let state = self.state()?;
         let needle = text.trim().to_lowercase();
-        let mut found: Vec<(String, ItemId, &Item)> = state
+        let has = |text: &str| text.to_lowercase().contains(&needle);
+        // Whether it was found only by a sign-in method: those come last.
+        let found_by = |item: &Item| -> Option<bool> {
+            if [item.text(TITLE), item.text(USERNAME)].into_iter().any(has)
+                || item.urls().iter().any(|url| has(url))
+            {
+                return Some(false);
+            }
+            let methods = item.sso();
+            (methods.iter())
+                .any(|m| has(m.provider.label()) || has(&m.account))
+                .then_some(true)
+        };
+        let mut found: Vec<(bool, String, ItemId, &Item)> = state
             .items
             .iter()
             .filter(|(_, item)| is_login(item))
-            .filter(|(_, item)| {
-                [item.text(TITLE), item.text(USERNAME)]
-                    .into_iter()
-                    .chain(item.urls().iter().map(String::as_str))
-                    .any(|t| t.to_lowercase().contains(&needle))
+            .filter_map(|(id, item)| {
+                let title = item.text(TITLE).to_lowercase();
+                Some((found_by(item)?, title, *id, item))
             })
-            .map(|(id, item)| (item.text(TITLE).to_lowercase(), *id, item))
             .collect();
-        found.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        found.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
         let skip = usize::try_from(page).map_or(usize::MAX, |p| p.saturating_mul(PAGE));
         let more = found.len() > skip.saturating_add(PAGE);
         let items = found
             .into_iter()
             .skip(skip)
             .take(PAGE)
-            .map(|(_, id, item)| {
+            .map(|(_, _, id, item)| {
                 let shown = item.urls().first().map_or("", String::as_str);
                 login(state, id, item, None, shown)
             })

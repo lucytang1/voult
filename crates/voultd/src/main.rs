@@ -6,6 +6,7 @@ mod engine;
 #[cfg(test)]
 mod fake_engine;
 mod harden;
+mod manifests;
 mod server;
 mod signals;
 mod sync;
@@ -138,6 +139,7 @@ async fn serve(
     let accepting = tokio::spawn(server.clone().serve(listener));
     LOG.log("voultd is ready", Metadata::new());
     windows::start_tray();
+    manifests::refresh();
 
     let apply = |effect: Effect| match effect {
         Effect::OpenWindow(window) => {

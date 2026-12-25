@@ -1,7 +1,7 @@
 //! The join carriers. Both kinds move the same bytes: the network's stream and
 //! the mailbox's small files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,10 +9,14 @@ use logger::{Metadata, metadata};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout_at};
-use voult_core::ItemId;
-use voult_core::crypto::{DeviceKeys, Key};
+use voult_core::crypto::{DeviceKeys, DevicePubs, Key};
+use voult_core::frame::{Frame, FrameKind};
+use voult_core::member::MemberOp;
+use voult_core::{FrameHash, ItemId};
 use voult_proto::app::JoinFailure;
-use voult_sync::join::{Failure, Joiner, JoinerEvent, Output, SessionId, Starts, session_of};
+use voult_sync::join::{
+    Failure, Joiner, JoinerEvent, Output, SessionId, Starts, is_welcome, session_of,
+};
 use voult_sync::mailbox::{self, AnyMailbox, Knowledge, MailboxError};
 use voult_sync::{Peers, lan};
 
@@ -105,13 +109,21 @@ impl Drop for Lost {
 // -- the existing computer
 
 /// One computer that asks: its messages go to the engine, the engine's go back.
-async fn serve(peer: Peer, mut carrier: Carrier, first: Option<Vec<u8>>, upload: Option<Upload>) {
+/// Returns its session if the engine turned it away without an answer, as it
+/// does while it is busy with another.
+async fn serve(
+    peer: Peer,
+    mut carrier: Carrier,
+    first: Option<Vec<u8>>,
+    upload: Option<Upload>,
+) -> Option<SessionId> {
     let (out, mut outgoing) = mpsc::unbounded_channel();
     let mailbox = matches!(carrier, Carrier::Mailbox(_));
     let mut route = Some(Route { out, mailbox });
     let mut lost = Lost(peer.clone(), None);
     let mut next = first;
     let mut linger = false;
+    let mut turned_away = None;
     loop {
         if let Some(bytes) = next.take() {
             lost.1 = lost.1.or_else(|| session_of(&bytes));
@@ -144,7 +156,7 @@ async fn serve(peer: Peer, mut carrier: Carrier, first: Option<Vec<u8>>, upload:
                     }
                 }
                 None => {
-                    lost.1 = None;
+                    turned_away = lost.1.take().filter(|_| !linger);
                     break;
                 }
             },
@@ -159,6 +171,7 @@ async fn serve(peer: Peer, mut carrier: Carrier, first: Option<Vec<u8>>, upload:
         }
         carrier.close().await;
     });
+    turned_away
 }
 
 /// What it takes to put the log into the mailbox.
@@ -202,7 +215,7 @@ impl Upload {
 /// The network's computers that are being answered. Kept apart from the
 /// announcer: ending **Add on this network**, also by locking, must not cut off
 /// a transfer the user allowed. The engine ends all others.
-pub(super) type Serving = Arc<Mutex<JoinSet<()>>>;
+pub(super) type Serving = Arc<Mutex<JoinSet<Option<SessionId>>>>;
 
 pub(super) async fn answer_network(
     peer: Peer,
@@ -230,9 +243,24 @@ pub(super) async fn answer_mailbox(
     answered: Arc<Mutex<HashSet<mailbox::join::Session>>>,
     mut look: watch::Receiver<u64>,
 ) {
-    let mut serving = JoinSet::new();
+    let mut serving: JoinSet<Option<SessionId>> = JoinSet::new();
+    // Looked at again once another one has ended: the user of a new computer
+    // that stopped and asked a second time must not wait for nothing.
+    let mut turned_away = Vec::new();
+    let look_again = |turned_away: &mut Vec<SessionId>| {
+        if let Ok(mut answered) = answered.lock() {
+            for session in turned_away.drain(..) {
+                answered.remove(&session);
+            }
+        }
+    };
     loop {
-        while serving.try_join_next().is_some() {}
+        while let Some(ended) = serving.try_join_next() {
+            match ended {
+                Ok(Some(session)) => turned_away.push(session),
+                _ => look_again(&mut turned_away),
+            }
+        }
         let tag = peers.borrow().own.as_ref().map(|o| o.vault_tag.clone());
         // A request not looked at is not marked answered, and waits.
         if let Some(tag) = tag.filter(|_| serving.len() < AT_ONCE) {
@@ -262,8 +290,11 @@ pub(super) async fn answer_mailbox(
             changed = look.changed() => if changed.is_err() {
                 return;
             },
-            Some(_) = serving.join_next() => {}
-            () = sleep(POLL) => {}
+            Some(ended) = serving.join_next() => match ended {
+                Ok(Some(session)) => turned_away.push(session),
+                _ => look_again(&mut turned_away),
+            },
+            () = sleep(POLL) => look_again(&mut turned_away),
         }
     }
 }
@@ -386,9 +417,11 @@ async fn ask(
             }
             return Err(JoinFailure::Offline);
         }
+        let pubs = device.pubs();
         let session = run_session(
             peer,
             attempt,
+            &pubs,
             &mut joiner,
             carrier,
             deadline,
@@ -409,11 +442,37 @@ async fn ask(
     }
 }
 
+/// `frames` if they hold the change that adds `device`, and everything it is
+/// built on: the log as the other computer had it. `None` if part is missing.
+fn whole(frames: Vec<Vec<u8>>, device: &DevicePubs) -> Option<Vec<Vec<u8>>> {
+    let frames: HashMap<FrameHash, Frame> = frames
+        .into_iter()
+        .filter_map(|bytes| Frame::parse(bytes).ok())
+        .map(|frame| (frame.hash(), frame))
+        .collect();
+    let adds = |frame: &&Frame| {
+        frame.header().kind == FrameKind::Member
+            && matches!(
+                MemberOp::decode(frame.body()),
+                Some(MemberOp::Add { device: added, .. }) if added == *device
+            )
+    };
+    let mut wanted = vec![frames.values().find(adds)?.hash()];
+    let mut seen = HashSet::new();
+    while let Some(hash) = wanted.pop() {
+        if seen.insert(hash) {
+            wanted.extend(&frames.get(&hash)?.header().parents);
+        }
+    }
+    Some(frames.into_values().map(Frame::into_bytes).collect())
+}
+
 /// `true` once the vault arrived; `false` if the other side went before a
 /// number was shown.
 async fn run_session(
     peer: &Peer,
     attempt: u64,
+    device: &DevicePubs,
     joiner: &mut Joiner,
     carrier: &mut Carrier,
     deadline: Instant,
@@ -438,14 +497,31 @@ async fn run_session(
                     // Over the mailbox the log travels as packs, ahead of the
                     // Welcome.
                     let mut out = Output::default();
-                    if shown && let Carrier::Mailbox(channel) = carrier {
-                        let mut left = TRIES;
+                    // The only message that needs the packs.
+                    if shown
+                        && is_welcome(&bytes)
+                        && let Carrier::Mailbox(channel) = carrier
+                    {
+                        let (mut left, mut partial) = (TRIES, 0);
                         let frames = loop {
                             match channel.frames().await {
-                                Ok(frames) => break frames,
-                                Err(why) if again(&why, &mut left) => sleep(RETRY).await,
+                                // A pack that did not download was left out.
+                                // Each was tried several times already.
+                                Ok(frames) => match whole(frames, device) {
+                                    Some(frames) => break frames,
+                                    None if partial == 0 => partial += 1,
+                                    None => {
+                                        LOG.warn(
+                                            "could not read the whole vault from the mailbox",
+                                            Metadata::new(),
+                                        );
+                                        return Err(JoinFailure::Offline);
+                                    }
+                                },
+                                Err(why) if again(&why, &mut left) => {}
                                 Err(why) => return Err(mailbox_failure(&why)),
                             }
+                            sleep(RETRY).await;
                         };
                         out = joiner.add_frames(frames, now_ms());
                     }

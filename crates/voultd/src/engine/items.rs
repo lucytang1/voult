@@ -12,10 +12,10 @@ use voult_core::matching::canonical_origin;
 use voult_core::ops::{Op, Secret, Value};
 use voult_core::{FolderId, ItemId, PrincipalId};
 use voult_proto::app::{FolderRow, Input, ItemRow, ItemView, List, Version};
-use voult_proto::{Error, Text};
+use voult_proto::{Code, Error, Text};
 
 use super::sync::device_name;
-use super::{Engine, invalid, not_found};
+use super::{Engine, fail, invalid, not_found};
 
 /// Longest values taken, in characters. The same limits as imports.
 pub(super) const MAX_LINE: usize = 1_000;
@@ -195,6 +195,53 @@ fn field_value(state: &State, field: &str, input: Input) -> Result<Value, Error>
     Ok(value)
 }
 
+/// One item, one account (plan 6.2): of a save that changes the username or the
+/// sign-in methods, a username that contradicts the account signed in with is
+/// refused, and a blank one is filled from it, so that signing in there again
+/// finds this item. A method that names no account says nothing.
+fn one_account(id: ItemId, existing: Option<&Item>, ops: &mut Vec<Op>) -> Result<(), Error> {
+    let is_username = |op: &Op| matches!(op, Op::Set { field, .. } if field == USERNAME);
+    let written = |wanted: &str| {
+        ops.iter().find_map(|op| match op {
+            Op::Set { field, value, .. } if field == wanted => Some(value),
+            _ => None,
+        })
+    };
+    if written(USERNAME).is_none() && written(SSO).is_none() {
+        return Ok(());
+    }
+    let before = |field: &str| Some(existing?.fields.get(field)?.value());
+    let after = |field: &str| written(field).or_else(|| before(field));
+    let Some(Value::SsoList(sso)) = after(SSO) else {
+        return Ok(());
+    };
+    let Some(method) = sso.iter().find(|s| !s.is_provider_only()) else {
+        return Ok(());
+    };
+    let account = Value::Text(method.account.clone());
+    match after(USERNAME) {
+        Some(Value::Text(name)) if !name.trim().is_empty() => {
+            if normalize_account(name) != normalize_account(&method.account) {
+                return Err(invalid(
+                    "That username and the sign-in account are different. Save them as two items.",
+                ));
+            }
+        }
+        _ => {
+            let unchanged = before(USERNAME) == Some(&account);
+            ops.retain(|op| !is_username(op));
+            if !unchanged {
+                ops.push(Op::Set {
+                    item: id,
+                    field: USERNAME.to_owned(),
+                    value: account,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The writes that make a new item with these fields, leaving out empty ones.
 pub(super) fn new_item(
     fields: impl IntoIterator<Item = (&'static str, Value)>,
@@ -328,6 +375,7 @@ impl Engine {
                 ops.push(Op::Set { item, field, value });
             }
         }
+        one_account(item, existing.as_ref(), &mut ops)?;
         self.apply(ops)?;
         Ok(item)
     }
@@ -442,6 +490,15 @@ impl Engine {
         }
         let name =
             normalize_name(name).ok_or_else(|| invalid("A folder name has 1 to 48 characters."))?;
+        let taken = name.to_lowercase();
+        if (state.folders.iter())
+            .any(|(&id, other)| Some(id) != folder && other.to_lowercase() == taken)
+        {
+            return Err(fail(
+                Code::Exists,
+                "You already have a folder with that name.",
+            ));
+        }
         let folder = folder.unwrap_or_else(FolderId::random);
         self.apply(vec![Op::FolderSet { folder, name }])?;
         Ok(folder)

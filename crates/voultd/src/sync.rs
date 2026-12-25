@@ -331,7 +331,7 @@ impl Runtime {
                     return;
                 };
                 self.restores.spawn(async move {
-                    let result = match signin::download(&mailbox, vault_id).await {
+                    let result = match signin::download(&mailbox, vault_id, false).await {
                         Ok(frames) => crate::engine::restorable_from(vault_id, &secret, frames),
                         Err(error) => Err(error),
                     };
@@ -340,10 +340,7 @@ impl Runtime {
             }
             NetCommand::Restore {
                 conn,
-                vault_id,
-                secret,
-                device_name,
-                password,
+                wanted,
                 reply,
             } => {
                 let Some(mailbox) = self.running.as_ref().map(|r| r.mailbox.clone()) else {
@@ -352,18 +349,11 @@ impl Runtime {
                 };
                 let peer = self.peer.clone();
                 self.restores.spawn(async move {
-                    let result = match signin::download(&mailbox, vault_id).await {
+                    let vault_id = wanted.file.vault_id;
+                    let downloaded = signin::download(&mailbox, vault_id, wanted.partial).await;
+                    let result = match downloaded {
                         Ok(frames) => peer
-                            .run(move |engine| {
-                                engine.restore(
-                                    conn,
-                                    vault_id,
-                                    &secret,
-                                    &device_name,
-                                    password.expose(),
-                                    frames,
-                                )
-                            })
+                            .run(move |engine| engine.restore(conn, &wanted, frames))
                             .await
                             .unwrap_or_else(|| Err(error(Code::Internal, "Voult is quitting."))),
                         Err(error) => Err(error),

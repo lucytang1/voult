@@ -1,5 +1,15 @@
 // Pure rules about which field is which, from attributes only.
 
+// The daemon's limits; see `lib/limits.ts`, the worker's copy.
+export const MAX_USERNAME = 1_000;
+export const MAX_PASSWORD = 10_000;
+
+/** A string of at most `max` characters, counted as the daemon counts them. */
+export function fits(text: unknown, max: number): text is string {
+  if (typeof text !== "string") return false;
+  return text.length <= max || (text.length <= 2 * max && [...text].length <= max);
+}
+
 /**
  * Which of a form's password fields (by their `autocomplete`) take a new
  * password: signup and change-password forms.

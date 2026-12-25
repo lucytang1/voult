@@ -358,6 +358,7 @@ fn a_new_computer_decodes() {
         file,
         device_name: "D".into(),
         password: password(),
+        partial: false,
     });
     c.ok(Request::CommitSetup);
     assert_eq!(c.ask(prepare).unwrap_err().code, Code::VaultExists);

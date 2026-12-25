@@ -346,7 +346,7 @@ impl Manager {
             Window::Main => "Click to open Voult.",
         };
         let hints: HashMap<&str, Variant<'_>> =
-            HashMap::from([("desktop-entry", Variant::from("voult"))]);
+            HashMap::from([("desktop-entry", Variant::from("dev.voult.app"))]);
         bus.call_method(
             Some(NOTIFY),
             NOTIFY_PATH,

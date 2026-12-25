@@ -135,6 +135,15 @@ pub fn session_of(bytes: &[u8]) -> Option<SessionId> {
     Message::decode(bytes, MAX_MESSAGE).map(|m| m.session())
 }
 
+/// Whether this is a `Welcome`. Over the mailbox the log comes apart from it, as
+/// packs, and has to be handed over first.
+pub fn is_welcome(bytes: &[u8]) -> bool {
+    matches!(
+        Message::decode(bytes, MAX_MESSAGE),
+        Some(Message::Welcome { .. })
+    )
+}
+
 fn commitment(session: &SessionId, pubs: &DevicePubs, name: &str, r_n: &[u8; 32]) -> [u8; 32] {
     Sha256::new_with_prefix("voult/1/join-commit")
         .chain_update(session)

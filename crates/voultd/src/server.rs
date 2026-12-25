@@ -36,6 +36,8 @@ const MAX_HELLO: usize = 4096;
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// A client that does not take a message for this long is dropped.
 const WRITE_WAIT: Duration = Duration::from_secs(30);
+/// The browser helper's file name.
+pub(crate) const HELPER: &str = "voult-browser-host";
 
 fn socket(dir: &Path) -> PathBuf {
     dir.join("daemon.sock")
@@ -387,22 +389,33 @@ fn can_prompt(pid: Option<i32>) -> bool {
 
 /// The program that is really behind a browser connection, as far as this
 /// machine can tell: what started our browser helper, or, when the other end is
-/// not our helper, that program itself. Both are read from `/proc`, so nothing
-/// the program says goes into it.
+/// not our helper, that program itself. The path is what the kernel says in
+/// `/proc`, so nothing the program says goes into it.
+///
+/// The helper cannot be dumped, so its `exe` link is closed to us and only the
+/// name it goes by tells that it is one. Any program can take that name, but
+/// gains nothing: it could as well run the real helper under a parent of its
+/// choice. Either way the path shown is that of a real program.
 fn asking_program(pid: i32) -> Option<String> {
     let exe = |pid: i32| fs::read_link(format!("/proc/{pid}/exe")).ok();
-    let own = exe(pid)?;
-    let helper = std::env::current_exe()
-        .ok()?
-        .with_file_name("voult-browser-host");
-    let program = if own == helper {
-        let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
-        exe(parent.trim().parse().ok()?)?
-    } else {
-        own
+    let is_helper = match exe(pid) {
+        Some(own) if own != std::env::current_exe().ok()?.with_file_name(HELPER) => {
+            return Some(own.to_string_lossy().into_owned());
+        }
+        Some(_) => true,
+        None => {
+            // The kernel keeps 15 bytes of a name.
+            let name = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+            name.trim_end().as_bytes() == &HELPER.as_bytes()[..15]
+        }
     };
-    Some(program.to_string_lossy().into_owned())
+    if !is_helper {
+        return None;
+    }
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+    let parent = exe(parent.trim().parse().ok()?)?;
+    Some(parent.to_string_lossy().into_owned())
 }
 
 /// Requests that only happen because the user did something. Status polls and

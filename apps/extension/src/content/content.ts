@@ -6,6 +6,7 @@
 import type { SsoProvider } from "../background/protocol.ts";
 import type { Card, DocumentMessage, Done, PageMessage, Suggestions } from "../lib/messages.ts";
 import { closeCard, showCard } from "./card.ts";
+import { fits, MAX_PASSWORD, MAX_USERNAME } from "./fields.ts";
 import { findLoginForms, isUsername, isVisible, newPasswordFields, usernameOnlyField } from "./detect.ts";
 import { closeDropdown, dropdownFor, loginRow, showDropdown, type Row } from "./dropdown.ts";
 import { setInputValue } from "./fill.ts";
@@ -139,14 +140,16 @@ async function capture(form: HTMLFormElement | null): Promise<void> {
   const login = findLoginForms().find((f) => !form || f.password.form === form);
   if (!login) {
     const name = form && [...form.querySelectorAll("input")].find((i) => isUsername(i) && isVisible(i));
-    if (name?.value) await send({ page: "username", username: name.value });
+    if (name?.value && fits(name.value, MAX_USERNAME)) await send({ page: "username", username: name.value });
     return;
   }
   // A change-password form saves the new one.
   const password = newPasswordFields(login.password)[0]?.value || login.password.value;
   const username = login.username?.value ?? "";
+  // Too long for the daemon: not offered at all.
+  if (password.length < 4 || !fits(password, MAX_PASSWORD) || !fits(username, MAX_USERNAME)) return;
   const key = `${username}\n${password}`;
-  if (password.length < 4 || key === lastSent) return;
+  if (key === lastSent) return;
   lastSent = key;
   await send({ page: "submitted", username, password });
   await refreshCard();

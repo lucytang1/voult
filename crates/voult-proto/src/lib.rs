@@ -111,6 +111,9 @@ pub enum Code {
     Invalid,
     NeedsApproval,
     RecoveryFile,
+    /// Part of the vault is missing from the account. Only `PrepareRestore` with
+    /// `partial` goes ahead without it.
+    Incomplete,
     /// There is a file there already.
     Exists,
     /// A sign-in to Drive or Dropbox is needed.

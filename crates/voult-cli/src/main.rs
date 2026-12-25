@@ -39,7 +39,7 @@ voult-cli [--password-fd N] <command>
   mailbox drive|dropbox|folder:PATH|disconnect   (folder: debug builds)
   mailbox-code                (reads the pasted code like a password)
   sync
-  restore-vault --recovery-file PATH --device NAME
+  restore-vault --recovery-file PATH --device NAME [--partial]
   take-back --recovery-file PATH [--keep ID]... [--history ID]...
   take-back-choices           (on a removed computer, asks the password)
   dismiss-undone              (\"Take back control\" was undone: seen)
@@ -432,6 +432,7 @@ fn run(mut args: Args) -> Result<()> {
         "restore-vault" => {
             let file = read_file(&args.required("--recovery-file")?)?;
             let device_name = args.required("--device")?;
+            let partial = args.flag("--partial");
             args.done()?;
             let password = secrets.new_one("New password")?;
             // Setup belongs to this connection, as for `create`.
@@ -439,6 +440,7 @@ fn run(mut args: Args) -> Result<()> {
                 file,
                 device_name,
                 password,
+                partial,
             })?;
             return daemon.run(Request::CommitSetup);
         }

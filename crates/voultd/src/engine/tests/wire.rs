@@ -106,7 +106,7 @@ fn every_write_of_frames_keeps_the_notes() {
     assert_noted(&b);
     a.done(R::ChangePassword {
         current: Text::new(PASSWORD),
-        new: Text::new("second"),
+        new: Text::new("second one"),
     });
     assert_noted(&a);
     rotate(&a, Some(&file));

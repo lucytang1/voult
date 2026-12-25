@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use logger::Metadata;
+use logger::{Metadata, metadata};
 use voult_core::crypto::{
     DeviceKeys, Key, PasswordRecord, Principal, RecoveryPubs, RecoverySecret,
 };
@@ -20,6 +20,7 @@ use voult_store::{LocalKeys, NewVault, Store};
 
 use super::app::{check_new_password, wrong_password};
 use super::ledger::Ledger;
+use super::link::Restore;
 use super::sync::device_name;
 use super::{
     ConnId, Disk, Effect, Engine, LOG, Open, Phase, fail, invalid, load_graph, no_vault, not_found,
@@ -36,12 +37,24 @@ pub(super) struct Setup {
     recovery: RecoveryPubs,
 }
 
+/// Part of a log is no vault to take for whole: an older member list, or a
+/// replaced recovery file that counts again, would look like the truth. Yet it
+/// may be all there will ever be, if the last computer died between two uploads,
+/// so the user may go ahead once told.
+pub(crate) fn incomplete() -> Error {
+    fail(
+        Code::Incomplete,
+        "Part of your vault is missing from this account, or could not be read.",
+    )
+}
+
 /// The vault those frames make, if the file of `secret` can open it, and
-/// whether it is the current file.
+/// whether it is the current file. With `partial`, also where changes are missing.
 pub(super) fn opens(
     vault_id: VaultId,
     secret: &RecoverySecret,
     frames: Vec<Frame>,
+    partial: bool,
 ) -> Result<(Graph, bool), Error> {
     let damaged = || fail(Code::NotFound, "The vault in this account is not complete.");
     let genesis = frames
@@ -50,9 +63,19 @@ pub(super) fn opens(
         .ok_or_else(damaged)?
         .clone();
     let mut graph = Graph::new(genesis).map_err(|_| damaged())?;
-    receive_into(&mut graph, frames);
+    let received = receive_into(&mut graph, frames);
     let id = secret.keys().id();
     let membership = graph.membership();
+    // A change of a computer that still belongs, without what it builds on,
+    // means that the account does not hold the whole log. Signed frames only:
+    // anyone who can write there could leave one that names parents at will.
+    let gap = received.waiting.iter().any(|(frame, _)| {
+        let author = membership.members.get(&frame.header().author);
+        author.is_some_and(|member| frame.verify_signature(&member.sign).is_ok())
+    });
+    if gap && !partial {
+        return Err(incomplete());
+    }
     let current = membership.current_recovery().map(|k| k.id()) == Some(id);
     if !current && !membership.recovery.iter().any(|k| k.id() == id) {
         return Err(fail(
@@ -236,10 +259,7 @@ impl Engine {
     pub(crate) fn restore(
         &mut self,
         conn: ConnId,
-        vault_id: VaultId,
-        secret: &RecoverySecret,
-        device_name: &str,
-        password: &str,
+        wanted: &Restore,
         frames: Vec<Frame>,
     ) -> Result<(), Error> {
         if self.disk.is_some() {
@@ -248,8 +268,10 @@ impl Engine {
                 "This computer already has a vault.",
             ));
         }
-        let (graph, current) = opens(vault_id, secret, frames)?;
-        let record = password_record(password)?;
+        let secret = &wanted.file.secret;
+        let device_name = &wanted.device_name;
+        let (graph, current) = opens(wanted.file.vault_id, secret, frames, wanted.partial)?;
+        let record = password_record(wanted.password.expose())?;
         let device = DeviceKeys::generate();
         let (mut vault, _) = if current {
             Vault::recover(graph, secret, device.clone(), device_name, now_ms())
@@ -295,7 +317,10 @@ impl Engine {
             password: record,
             recovery,
         });
-        LOG.log("vault restored in memory", Metadata::new());
+        LOG.log(
+            "vault restored in memory",
+            metadata! { "partial" => wanted.partial },
+        );
         Ok(())
     }
 

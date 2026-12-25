@@ -70,6 +70,15 @@ test("a related login is filled into a page only once, where it was offered", ()
   assert.ok(!memory.takeOffer(1, "d1", "b"), "after a lock");
 });
 
+test("captured passwords do not stay in memory once expired", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const memory = new TabMemory();
+  memory.set(1, "submitted", { origin: "https://a.example", username: "sam", password: "pw" });
+  // Nothing reads it again: it must go by itself.
+  t.mock.timers.tick(TTL.submitted + 1000);
+  assert.equal(memory["tabs"].size, 0);
+});
+
 test("display helpers", () => {
   assert.equal(hostOf("https://www.github.com/login"), "github.com");
   assert.equal(accountOf({ username: "", sso: [{ provider: "github", account: "" }] }), "Sign in with GitHub");
