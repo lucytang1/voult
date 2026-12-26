@@ -237,8 +237,8 @@ A new Cargo workspace at the repository root.
 | `crates/voult-sync` | Mailbox trait, Drive, Dropbox, local network, join protocol |
 | `crates/voult-proto` | Messages between daemon and clients |
 | `crates/voultd` | The daemon |
-| `crates/voult-app` | GPUI app |
-| `crates/voult-tray` | Tray icon |
+| `apps/desktop` (`voult-app`) | GPUI app |
+| `apps/tray` (`voult-tray`) | Tray icon |
 | `crates/voult-browser-host` | Native messaging bridge |
 | `crates/voult-cli` | Developer and test tool |
 | `crates/logger` | Existing. Add a `VoultContext` enum; drop `ServerContext`/`LauncherContext` in M8 |

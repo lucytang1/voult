@@ -4,23 +4,23 @@ Voult: a local-first password manager for Linux. One daemon per computer (`voult
 
 ## Layout
 
-Cargo workspace at the root (`crates/*`).
+Cargo workspace at the root (`crates/*`, `apps/desktop`, `apps/tray`).
 
 - `crates/voult-core`: pure logic, no I/O. Crypto, frames, graph, membership, fold, items, matching, generator, recovery file, import. Must not depend on `tokio`, `rusqlite`, `iroh`, `reqwest` or `gpui`.
 - `crates/voult-store`: SQLite storage and locally sealed state.
 - `crates/voult-sync`: mailbox (folder, Drive, Dropbox), sign-in, local network, join protocol.
 - `crates/voult-proto`: messages between daemon and clients.
 - `crates/voultd`: the daemon.
-- `crates/voult-app`: GPUI app (main, unlock and prompt windows).
-- `crates/voult-tray`: tray icon.
 - `crates/voult-browser-host`: native messaging bridge; writes browser manifests.
 - `crates/voult-cli`: developer and test tool.
 - `crates/logger`: shared logger.
+- `apps/desktop`: GPUI app (main, unlock and prompt windows); package and binary `voult-app`.
+- `apps/tray`: tray icon; package and binary `voult-tray`.
 - `apps/extension`: Chrome MV3 extension (TypeScript, React popup). See its README for its rules.
 - `packaging/linux`: `.deb`, systemd user unit, signing, VM install test.
 - `scripts/test-*`: end-to-end tests in Python.
 
-Read before changing: `plans/local-first-redesign.md` (design; where a DESIGN file is more detailed, it decides), `crates/voult-core/DESIGN.md` (formats and merge/membership rules), `crates/voultd/DESIGN.md`, `crates/voult-sync/DESIGN.md`, `crates/voult-app/DESIGN.md`, `docs/notes/` (GPUI, iroh, native messaging).
+Read before changing: `plans/local-first-redesign.md` (design; where a DESIGN file is more detailed, it decides), `crates/voult-core/DESIGN.md` (formats and merge/membership rules), `crates/voultd/DESIGN.md`, `crates/voult-sync/DESIGN.md`, `apps/desktop/DESIGN.md`, `docs/notes/` (GPUI, iroh, native messaging).
 
 ## Commands
 

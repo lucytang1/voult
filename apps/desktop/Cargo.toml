@@ -6,9 +6,9 @@ publish = false
 description = "The Voult desktop app"
 
 [dependencies]
-voult-core = { path = "../voult-core" }
-voult-proto = { path = "../voult-proto" }
-logger = { path = "../logger" }
+voult-core = { path = "../../crates/voult-core" }
+voult-proto = { path = "../../crates/voult-proto" }
+logger = { path = "../../crates/logger" }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 gpui-component = "1.1"

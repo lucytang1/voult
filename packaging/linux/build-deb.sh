@@ -39,8 +39,8 @@ for name in "${binaries[@]}"; do
 done
 
 # The shipped crates carry the version; they must agree.
-versions=$(for name in "${binaries[@]}"; do
-    sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/$name/Cargo.toml" | head -n 1
+versions=$(for dir in crates/voultd apps/desktop apps/tray crates/voult-browser-host; do
+    sed -n 's/^version = "\(.*\)"$/\1/p' "$root/$dir/Cargo.toml" | head -n 1
 done | sort -u)
 [ "$(wc -l <<<"$versions")" = 1 ] && [ -n "$versions" ] ||
     { echo "the crates disagree on the version: $versions" >&2; exit 1; }
