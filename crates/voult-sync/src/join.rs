@@ -784,4 +784,5 @@ fn verify(got: Received) -> Option<Vault> {
 }
 
 #[cfg(test)]
+#[path = "join_tests.rs"]
 mod tests;

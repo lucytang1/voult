@@ -383,4 +383,5 @@ fn strip_eol(data: &[u8]) -> &[u8] {
 }
 
 #[cfg(test)]
+#[path = "pdf_tests.rs"]
 mod tests;

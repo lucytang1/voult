@@ -279,4 +279,5 @@ fn unpad(mut padded: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, FrameErro
 }
 
 #[cfg(test)]
+#[path = "frame_tests.rs"]
 mod tests;

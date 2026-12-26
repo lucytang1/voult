@@ -3,8 +3,8 @@
 their code.
 
 Run `python3 tests/vectors.py` (needs `cryptography` 44 or newer) and compare the
-output with the constants in voult-core's src/{crypto,frame,fold,import}/tests.rs,
-voult-store's src/keys.rs and voult-sync's src/lib.rs and src/join/tests.rs. With
+output with the constants in voult-core's src/{crypto_tests,frame_tests,fold_tests,import/tests}.rs,
+voult-store's src/keys.rs and voult-sync's src/lib.rs and src/join_tests.rs. With
 `--write` it also writes testdata/export-v1.voult. The core formats are those of
 DESIGN.md sections 1 and 2. XChaCha20 and HPKE are written
 out here from their specifications, and checked against the published vectors

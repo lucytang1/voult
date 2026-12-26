@@ -684,4 +684,5 @@ pub fn device_tag(device: PrincipalId) -> String {
 }
 
 #[cfg(test)]
+#[path = "crypto_tests.rs"]
 mod tests;

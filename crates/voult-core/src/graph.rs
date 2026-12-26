@@ -816,4 +816,5 @@ fn verify_signatures(graph: &Graph, frames: &[Frame]) -> HashSet<FrameHash> {
 }
 
 #[cfg(test)]
+#[path = "graph_tests.rs"]
 mod tests;

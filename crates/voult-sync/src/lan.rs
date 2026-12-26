@@ -27,6 +27,7 @@ use crate::{Log, Peers, exchange};
 
 pub mod join;
 #[cfg(test)]
+#[path = "lan_tests.rs"]
 mod tests;
 
 const LOG: VoultLogger = Logger::create(VoultContext::Sync);

@@ -487,4 +487,5 @@ fn mark(item: &mut Item) {
 }
 
 #[cfg(test)]
+#[path = "fold_tests.rs"]
 mod tests;

@@ -2,7 +2,7 @@
 """Known-answer vectors for the join number check, computed without the Rust code.
 
 Run `python3 tests/vectors.py` and compare with the constants in
-src/join/tests.rs. The formats are those of DESIGN.md section 4; the message
+src/join_tests.rs. The formats are those of DESIGN.md section 4; the message
 bytes are postcard written out by hand.
 """
 

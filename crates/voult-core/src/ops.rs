@@ -339,4 +339,5 @@ fn take_varint(bytes: &[u8]) -> Result<(usize, &[u8]), OpError> {
 }
 
 #[cfg(test)]
+#[path = "ops_tests.rs"]
 mod tests;
