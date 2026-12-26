@@ -1,386 +1,246 @@
-// Content-script entry (isolated world).
-//
-// Top frame only: page JS cannot reach this context, and this context never
-// touches anything but the top document (all_frames:false + the guard below).
-// Login data enters only after an explicit user gesture (field focus shows
-// suggestions; a click fetches exactly one credential), and values are filled
-// with trusted input events. Auto-fill on page load never happens.
+// Content script: top frame only, isolated world. It shows suggestions when a
+// login field gets the focus, notices submitted logins, and writes what the
+// worker sends to this very document. Nothing is filled on load, nothing is
+// submitted, and only trusted events count.
 
-import { findLoginForms, type LoginForm } from "./detect";
-import { findOAuthButtons, highlightOffer, providerForClick, ssoProviderLabel } from "./oauth";
-import { currentFaviconUrl } from "./favicon";
-import { fillForm } from "./fill";
-import { showDropdown } from "./ui";
-import { showSaveBanner, showOAuthSaveBanner } from "./banner";
-import type {
-  ExtensionMessage,
-  FillBestMessage,
-  FillError,
-  FillPayload,
-  LoginMatch,
-  OAuthSavePrompt,
-  SavePrompt,
-  SsoProvider,
-} from "../lib/messaging";
+import type { SsoProvider } from "../background/protocol.ts";
+import type { Card, DocumentMessage, Done, PageMessage, Suggestions } from "../lib/messages.ts";
+import { closeCard, showCard } from "./card.ts";
+import { fits, MAX_PASSWORD, MAX_USERNAME } from "./fields.ts";
+import { findLoginForms, isUsername, isVisible, newPasswordFields, usernameOnlyField } from "./detect.ts";
+import { closeDropdown, dropdownFor, loginRow, showDropdown, type Row } from "./dropdown.ts";
+import { setInputValue } from "./fill.ts";
+import { highlightOffer, providerForClick } from "./oauth.ts";
 
-if (window.top !== window.self) {
-  // Belt-and-braces alongside all_frames:false: never run inside iframes, so
-  // a malicious embed cannot borrow the top page's credentials.
-  throw new Error("voult: refusing to run in a subframe");
-}
-
-function send<T>(msg: ExtensionMessage): Promise<T> {
-  // Stale-script guard: reloading/reinstalling the extension orphans this
-  // script in already-open tabs (`chrome.runtime` goes undefined). Answer
-  // with an error value instead of throwing so every caller — which already
-  // handles `{ error }` via isErrorResponse — goes quiet, and fire-and-forget
-  // sends stay silent. The tab works again after a reload.
+/** An orphaned script (extension reloaded) goes quiet instead of throwing. */
+async function send<T>(message: PageMessage): Promise<T | undefined> {
   try {
-    if (globalThis.chrome?.runtime?.id === undefined) {
-      return Promise.resolve({ error: "Extension reloaded — reload this page." } as unknown as T);
-    }
-    return (globalThis.chrome.runtime.sendMessage(msg) as Promise<T>).catch(
-      (e: unknown) =>
-        ({
-          error: e instanceof Error ? e.message : "Extension unreachable.",
-        }) as unknown as T,
-    );
-  } catch (e) {
-    return Promise.resolve({
-      error: e instanceof Error ? e.message : "Extension unreachable.",
-    } as unknown as T);
+    return await chrome.runtime.sendMessage<PageMessage, T>(message);
+  } catch {
+    return undefined;
   }
 }
-
-function isErrorResponse(r: unknown): r is { error: string } {
-  return !!r && typeof r === "object" && "error" in (r as Record<string, unknown>);
-}
-
-async function requestFill(form: LoginForm | null, id: string): Promise<void> {
-  const res = await send<FillPayload | FillError>({ type: "FILL_CREDENTIAL", id });
-  if (isErrorResponse(res)) {
-    // Passwordless SSO holds no secret — the worker names the providers so
-    // we can guide the user to the site's own button instead of filling.
-    const err = res as FillError;
-    const providers = err.ssoProviders ?? (err.ssoProvider ? [err.ssoProvider] : []);
-    if (providers.length > 0) highlightOffer(providers[0]);
-    return;
-  }
-  if (form) fillForm(form, res);
-}
-
-/** Route one picked suggestion: highlight the site's SSO button for
- *  passwordless logins, fill the form when a password is stored. Logins
- *  carrying both fill the password (SSO stays visible as a badge/row). */
-async function pickMatch(form: LoginForm | null, matches: LoginMatch[], id: string): Promise<void> {
-  const m = matches.find((x) => x.id === id);
-  if (m && !m.hasPassword && m.sso.length > 0) {
-    highlightOffer(m.sso[0].provider);
-    return;
-  }
-  if (form) await requestFill(form, id);
-}
-
-/** Focus on a login field → suggestions for this tab (if unlocked). */
-async function onFieldFocus(e: FocusEvent): Promise<void> {
-  const target = e.target as HTMLElement | null;
-  if (!(target instanceof HTMLInputElement)) return;
-  const forms = findLoginForms();
-  const form = forms.find((f) => f.password === target || f.username === target) ?? null;
-  const matches = await send<LoginMatch[] | { error: string }>({ type: "QUERY_LOGINS" });
-  if (isErrorResponse(matches) || matches.length === 0) return;
-  if (form) {
-    showDropdown(target, matches, {
-      onPick: (id) => void pickMatch(form, matches, id),
-      onDismiss: () => undefined,
-    });
-    return;
-  }
-  // No password form on this page (SSO/email-only logins like Claude's):
-  // focusing the email field still offers stored SSO options. Password-only
-  // rows are excluded here — with no form there is nothing to fill.
-  if (target.type === "text" || target.type === "email") {
-    const oauth = matches.filter((m) => m.sso.length > 0);
-    if (oauth.length === 0) return;
-    showDropdown(target, oauth, {
-      onPick: (id) => void pickMatch(null, matches, id),
-      onDismiss: () => undefined,
-    });
-  }
-}
-
-  // Worker-initiated fills (popup button / keyboard shortcut). Password fills
-// stay scoped to forms actually present in this document; passwordless picks
-// resolve to a button highlight via the worker's providers error (no form
-// needed). Skipped entirely in orphaned scripts (see send()).
-if (globalThis.chrome?.runtime?.id !== undefined) {
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "VOULT_FILL_ONE") {
-    const forms = findLoginForms();
-    // Null form is fine: password fills no-op without one, OAuth picks
-    // highlight the site's button.
-    void requestFill(forms[0] ?? null, String(msg.id)).then(() => sendResponse({ ok: true }));
-    return true;
-  }
-  if (msg?.type === "VOULT_FILL_BEST") {
-    const m = msg as FillBestMessage;
-    const forms = findLoginForms();
-    const form = forms[0] ?? null;
-    // The worker owns the auto-fill decision. `fillId` is present only when
-    // `decideFillBest` resolved exactly one exact/linked match, so this branch
-    // is the only way the shortcut ever types a secret. A single weak match
-    // arrives without a fillId and opens the chooser instead.
-    if (m.fillId) {
-      void requestFill(form, m.fillId);
-      return false;
-    }
-    const ids = (m.ids ?? []) as string[];
-    if (ids.length === 0 || !form) return false;
-    void (async () => {
-      const matches = await send<LoginMatch[] | { error: string }>({ type: "QUERY_LOGINS" });
-      if (isErrorResponse(matches)) return;
-      const anchor = form.username ?? form.password;
-      showDropdown(anchor, matches, {
-        onPick: (id) => void pickMatch(form, matches, id),
-        onDismiss: () => undefined,
-      });
-      (anchor as HTMLElement).focus();
-    })();
-    return false;
-  }
-  return false;
-});
-} // end orphaned-script guard for onMessage registration
-
-// Delegated at document level so SPA-rendered fields work with no observer.
-document.addEventListener("focusin", (e) => {
-  void onFieldFocus(e as FocusEvent);
-});
-
-// --- OAuth sign-in memory ----------------------------------------------------
-// Click on a "Continue with X" button → record the click in the worker (the
-// worker stamps the origin from the tab, never from the page). The return
-// trip (IdP → app, usually a page with no SSO buttons like /dashboard) is
-// detected via reportOAuthPageState below: every page reports on load and SPA
-// navigation, and the worker answers whether the journey looks complete and
-// unremembered.
-
-function onMaybeOAuthClick(e: MouseEvent): void {
-  const provider = providerForClick(e.target);
-  if (!provider) return;
-  // Fire-and-forget: the click must never block navigation to the IdP.
-  const offered = findOAuthButtons().map((o) => o.provider);
-  void send<unknown>({ type: "OAUTH_CLICK", provider, offered });
-}
-
-// Capture phase so SPA-handled clicks (stopPropagation in bubble) still count.
-document.addEventListener("click", onMaybeOAuthClick, true);
 
 /**
- * Report this page's SSO state to the worker. Reports on EVERY page, not just
- * pages with SSO buttons: the return from an IdP lands on an app page like
- * /dashboard with no SSO buttons, and that return is exactly the success
- * signal the worker matches against the in-flight click. One tiny local
- * message per page load; the worker answers prompt:false unless a fresh
- * click, an unlocked vault, and an unremembered provider all line up.
+ * Whether the user has just clicked or typed here. A script can focus a field
+ * or submit a form with a "trusted" event of its own, and would learn from what
+ * appears whether a login (or a guessed password) is saved.
  */
-async function reportOAuthPageState(): Promise<void> {
-  let offers: SsoProvider[] = [];
-  try {
-    offers = findOAuthButtons().map((o) => o.provider);
-  } catch {
-    offers = [];
+function userActed(): boolean {
+  return navigator.userActivation.isActive;
+}
+
+/** The field the user picked from, until the worker's fill arrives. */
+let picked: HTMLInputElement | null = null;
+
+/** The field a list is being fetched for, so one click does not build it twice. */
+let asking: HTMLInputElement | null = null;
+
+async function suggest(field: HTMLInputElement): Promise<void> {
+  const isPassword = field.type === "password";
+  const forms = findLoginForms();
+  if (!isPassword && !forms.some((f) => f.username === field) && !isUsername(field)) return;
+  if (asking === field) return;
+  const before = field.value;
+  asking = field;
+  const result = await send<Suggestions>({ page: "suggest" });
+  asking = null;
+  // Too late: the user has moved on, or is typing it themselves.
+  if (!result || document.activeElement !== field || field.value !== before) return;
+
+  if (result.state === "locked") {
+    showDropdown(field, [
+      {
+        title: "Voult",
+        primary: "Unlock Voult",
+        lines: ["Then pick a login here"],
+        pick: () => void unlockThenSuggest(field),
+      },
+    ]);
+    return;
   }
-  let hasLoginForm = false;
-  try {
-    hasLoginForm = findLoginForms().length > 0;
-  } catch {
-    hasLoginForm = false;
+  if (result.state !== "ready") return;
+
+  if (isPassword && newPasswordFields(field).includes(field)) {
+    showDropdown(field, [
+      {
+        title: "Voult",
+        primary: "Generate a password",
+        lines: ["You can save it when you sign up"],
+        pick: () => {
+          picked = field;
+          void send<Done>({ page: "generate" });
+        },
+      },
+    ]);
+    return;
   }
-  const res = await send<OAuthSavePrompt | { error: string }>({
-    type: "OAUTH_PAGE_STATE",
-    offers,
-    hasLoginForm,
-    path: window.location.pathname,
-    faviconUrl: currentFaviconUrl(),
+  // With no password field yet, this is the first step of a two-step sign-in.
+  const usernameOnly = forms.length === 0;
+  const rows: Row[] = result.logins.map((login) =>
+    loginRow(login, () => {
+      // A login with no password points at the site's own button instead.
+      if (!login.has_password && login.sso.length && highlightOffer(login.sso[0].provider)) return;
+      picked = field;
+      void send<Done>({ page: "fill", item: login.item, link: login.rank === "related", usernameOnly });
+    }),
+  );
+  showDropdown(field, rows);
+}
+
+async function unlockThenSuggest(field: HTMLInputElement): Promise<void> {
+  const result = await send<Done>({ page: "unlock" });
+  if (!result?.ok || !field.isConnected) return;
+  field.focus();
+  await suggest(field);
+}
+
+/** The first login field, for the shortcut. */
+function firstField(): HTMLInputElement | null {
+  const form = findLoginForms()[0];
+  return form ? (form.username ?? form.password) : usernameOnlyField();
+}
+
+function fill(username: string, password: string | null): void {
+  // Fields are looked up again: the page may have changed them since the click.
+  const forms = findLoginForms();
+  const form = forms.find((f) => f.password === picked || f.username === picked) ?? forms[0];
+  const nameField = form ? form.username : picked && isVisible(picked) ? picked : usernameOnlyField();
+  picked = null;
+  if (nameField && username) setInputValue(nameField, username);
+  if (password !== null && form?.password.type === "password") setInputValue(form.password, password);
+}
+
+// --- Saving ------------------------------------------------------------------
+
+async function refreshCard(): Promise<void> {
+  const midChoice =
+    findLoginForms().length > 0 && /\/(login|signin|sign-in|auth|oauth|authorize)/i.test(location.pathname);
+  const card = await send<Card | null>({ page: "card", midChoice });
+  if (!card || !("kind" in card)) return;
+  showCard(card, {
+    confirm: async (folder, account) => {
+      const message: PageMessage =
+        card.kind === "sso"
+          ? { page: "sso_save", account, folder }
+          : card.kind === "update"
+            ? { page: "update" }
+            : { page: "save", folder };
+      return (await send<Done>(message)) ?? { ok: false };
+    },
+    never: () => void send({ page: "never" }),
+    dismiss: () => void send({ page: "dismiss" }),
   });
-  if (isErrorResponse(res) || !res.prompt) return;
-  const { provider, origin, accounts, vaultName, folders, folderId, faviconUrl } = res;
-  const pageFavicon = currentFaviconUrl();
-  // The card never types an account for the user: it offers the ones this
-  // vault already knows for `provider`, or saves the method alone when it knows
-  // none. `account` is therefore either a vault account or "".
-  showOAuthSaveBanner(
-    {
-      providerLabel: ssoProviderLabel(provider),
-      origin,
-      accounts,
-      vaultName,
-      folders,
-      folderId,
-      faviconUrl: faviconUrl ?? pageFavicon,
-    },
-    {
-      onConfirm: (account: string, chosenFolderId) => {
-        void send<{ saved: boolean }>({
-          type: "SAVE_OAUTH_DECISION",
-          provider,
-          account,
-          folderId: chosenFolderId,
-          faviconUrl: pageFavicon,
-        });
-      },
-      onNever: () => {
-        void send({ type: "NEVER_ORIGIN" });
-      },
-      onDismiss: () => undefined,
-    },
-  );
 }
 
-// Initial report (content runs at document_idle, DOM is ready).
-void reportOAuthPageState();
+let lastSent = "";
 
-// SPA navigations don't reload the content script — re-report on pushState /
-// replaceState / popstate so in-app returns from the IdP are still caught.
-for (const method of ["pushState", "replaceState"] as const) {
-  const orig = history[method];
-  history[method] = function (...args: Parameters<History[typeof method]>) {
-    const ret = (orig as (...a: Parameters<History[typeof method]>) => void).apply(this, args);
-    void reportOAuthPageState();
-    return ret;
-  };
-}
-window.addEventListener("popstate", () => {
-  void reportOAuthPageState();
-});
-
-// --- M2: offer to save -------------------------------------------------------
-// Capture runs once per form per page (WeakSet): submit in the capture phase
-// (submit events don't bubble, but capture sees them including SPA handlers),
-// plus a beforeunload fallback for XHR logins with no navigation. Heuristic
-// gate: password field holds ≥4 chars. Values are read once and sent to the
-// worker, which dedupes against the unlocked cache and answers prompt or not.
-
-const handledForms = new WeakSet<HTMLFormElement>();
-const handledOrphans = new WeakSet<HTMLInputElement>();
-
-function readCredential(form: LoginForm): { username: string; password: string } | null {
-  const password = form.password.value;
-  if (!password || password.length < 4) return null;
-  return { username: form.username?.value ?? "", password };
+/** Reads a submitted form once and hands it to the worker. */
+async function capture(form: HTMLFormElement | null): Promise<void> {
+  const login = findLoginForms().find((f) => !form || f.password.form === form);
+  if (!login) {
+    const name = form && [...form.querySelectorAll("input")].find((i) => isUsername(i) && isVisible(i));
+    if (name?.value && fits(name.value, MAX_USERNAME)) await send({ page: "username", username: name.value });
+    return;
+  }
+  // A change-password form saves the new one.
+  const password = newPasswordFields(login.password)[0]?.value || login.password.value;
+  const username = login.username?.value ?? "";
+  // Too long for the daemon: not offered at all.
+  if (password.length < 4 || !fits(password, MAX_PASSWORD) || !fits(username, MAX_USERNAME)) return;
+  const key = `${username}\n${password}`;
+  if (key === lastSent) return;
+  lastSent = key;
+  await send({ page: "submitted", username, password });
+  await refreshCard();
 }
 
-async function handleCapture(form: LoginForm): Promise<void> {
-  const creds = readCredential(form);
-  if (!creds || !creds.username) return;
-  const faviconUrl = currentFaviconUrl();
-  const res = await send<SavePrompt | { error: string }>({ type: "LOGIN_CANDIDATE", ...creds, faviconUrl });
-  if (isErrorResponse(res) || !res.prompt) return;
-  const { mode, origin, username, vaultName, folders, folderId, faviconUrl: promptIcon } = res;
-  showSaveBanner(
-    {
-      mode,
-      origin,
-      username,
-      vaultName,
-      folders,
-      folderId,
-      // Prefer the worker's icon (it resolves the tab's own favicon first);
-      // the page-declared one is only a fallback for the tile.
-      faviconUrl: promptIcon ?? faviconUrl,
-    },
-    {
-      onConfirm: (chosenFolderId) => {
-        void send<{ saved: boolean }>({
-          type: "SAVE_DECISION",
-          username: creds.username,
-          password: creds.password,
-          mode,
-          folderId: chosenFolderId,
-          faviconUrl: currentFaviconUrl() ?? faviconUrl,
-        });
-      },
-      onNever: () => {
-        void send({ type: "NEVER_ORIGIN" });
-      },
-      // Explicit dismiss resolves the retained prompt too — otherwise the next
-      // page load would re-show a card the user already rejected. A redirect
-      // without user action keeps the worker copy, so it re-shows there.
-      onDismiss: () => {
-        void send({ type: "DISMISS_PENDING_SAVE" });
-      },
-    },
-  );
-}
-
-// --- Redirect survival -------------------------------------------------------
-// The banner above lives in the page DOM: a sign-in redirect destroys it
-// before the user can act. The worker retains the prompted capture (see
-// LOGIN_CANDIDATE), so every fresh page re-asks and re-shows it here. The
-// confirm uses the worker-retained secret — this page never held it.
-
-async function checkPendingSave(): Promise<void> {
-  const res = await send<SavePrompt | { error: string }>({ type: "CHECK_PENDING_SAVE" });
-  if (isErrorResponse(res) || !res.prompt) return;
-  const { mode, origin, username, vaultName, folders, folderId, faviconUrl } = res;
-  showSaveBanner(
-    { mode, origin, username, vaultName, folders, folderId, faviconUrl },
-    {
-      onConfirm: (chosenFolderId) => {
-        void send<{ saved: boolean }>({
-          type: "CONFIRM_PENDING_SAVE",
-          folderId: chosenFolderId,
-          faviconUrl: currentFaviconUrl(),
-        });
-      },
-      onNever: () => {
-        void send({ type: "NEVER_ORIGIN" });
-      },
-      onDismiss: () => {
-        void send({ type: "DISMISS_PENDING_SAVE" });
-      },
-    },
-  );
-}
-
-// Fresh document (content runs at document_idle): re-show a pre-redirect
-// prompt, if the worker still holds one for this origin.
-void checkPendingSave();
-
-document.addEventListener(
+addEventListener(
   "submit",
   (e) => {
-    const target = e.target;
-    if (!(target instanceof HTMLFormElement)) return;
-    if (handledForms.has(target)) return;
-    handledForms.add(target);
-    const forms = findLoginForms();
-    const match = forms.find((f) => f.password.form === target);
-    const form = match ?? null;
-    if (!form) return;
-    // Don't delay navigation for the worker round-trip.
-    void handleCapture(form);
+    if (e.isTrusted && userActed() && e.target instanceof HTMLFormElement) void capture(e.target);
+  },
+  true,
+);
+// Sign-ins that navigate without a submit event.
+addEventListener("beforeunload", (e) => {
+  if (e.isTrusted && userActed() && findLoginForms().some((f) => f.password.value)) void capture(null);
+});
+
+// --- Page events -------------------------------------------------------------
+
+document.addEventListener("focusin", (e) => {
+  const field = e.target;
+  if (!e.isTrusted || !(field instanceof HTMLInputElement) || dropdownFor(field)) return;
+  closeDropdown();
+  if (userActed() && isVisible(field)) void suggest(field);
+});
+
+document.addEventListener(
+  "click",
+  (e) => {
+    if (!e.isTrusted) return;
+    // A field that was focused without the user (autofocus) fires nothing more.
+    const field = e.target;
+    if (field instanceof HTMLInputElement && field === document.activeElement && !dropdownFor(field)) {
+      if (isVisible(field)) void suggest(field);
+    }
+    const provider: SsoProvider | null = providerForClick(e.target);
+    if (provider) void send({ page: "sso_click", provider });
   },
   true,
 );
 
-window.addEventListener("beforeunload", () => {
-  for (const form of findLoginForms()) {
-    const scope = form.password.form;
-    if (scope) {
-      if (handledForms.has(scope)) continue;
-      handledForms.add(scope);
-    } else {
-      if (handledOrphans.has(form.password)) continue;
-      handledOrphans.add(form.password);
+chrome.runtime.onMessage.addListener((message: DocumentMessage, sender, respond) => {
+  if (sender.id !== chrome.runtime.id) return false;
+  switch (message.do) {
+    case "ping":
+      break;
+    case "fill":
+      fill(message.username, message.password);
+      break;
+    case "fill_new": {
+      const field = picked?.isConnected ? picked : firstField();
+      if (field?.type === "password") {
+        for (const input of newPasswordFields(field)) setInputValue(input, message.password);
+      }
+      picked = null;
+      break;
     }
-    // Best effort only — the page is going away; no banner, just the capture.
-    // navigator.sendMessage is unavailable; fire-and-forget runtime message
-    // (safe send: no-op with an error value in orphaned scripts). The worker
-    // retains the capture so the next page can re-show the banner.
-    const creds = readCredential(form);
-    if (!creds || !creds.username) continue;
-    void send({ type: "LOGIN_CANDIDATE", ...creds, faviconUrl: currentFaviconUrl() });
+    case "highlight":
+      highlightOffer(message.provider);
+      break;
+    case "choose": {
+      const field = firstField();
+      if (!field) break;
+      closeDropdown();
+      field.focus();
+      // The keys were pressed in Chrome, not in the page: no page activation.
+      if (!dropdownFor(field)) void suggest(field);
+      break;
+    }
+    case "shortcut":
+      void send({ page: "shortcut" });
+      break;
+    case "card":
+      void refreshCard();
+      break;
+    case "close":
+      closeDropdown();
+      closeCard();
+      break;
   }
+  respond(true);
+  return false;
 });
+
+// A sign-in that returns by way of the history API.
+(window as { navigation?: EventTarget }).navigation?.addEventListener("currententrychange", () => {
+  closeDropdown();
+  closeCard();
+  void refreshCard();
+});
+
+void refreshCard();
+// The user may have clicked into a field before this script ran.
+if (userActed() && document.activeElement instanceof HTMLInputElement) void suggest(document.activeElement);

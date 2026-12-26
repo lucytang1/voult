@@ -1,39 +1,12 @@
-// OAuth-button discovery for the content isolate.
-//
-// Finds "Continue with X / Sign in with Y" buttons so the worker can record
-// which SSO providers a login page offers, and which one the user clicked.
-// Same isolation rules as detect.ts: top frame only (enforced by content.ts),
-// visible elements only, no page claims leave except the provider enum.
-//
-// NOTE: the IdP host map mirrors OAUTH_IDP_HOSTS in
-// packages/vault-core/src/schema.ts — duplicated on purpose so this tiny
-// content bundle doesn't drag zod into every page. Keep both lists in sync.
+// "Continue with X" button discovery: which providers a page offers, and which
+// one was clicked. Visible elements only; nothing but the provider leaves.
 
-import type { SsoProvider } from "../lib/messaging";
+import type { SsoProvider } from "../background/protocol.ts";
 
 export interface OAuthOffer {
   provider: SsoProvider;
   /** Anchor element the user would click. */
   element: HTMLElement;
-}
-
-/**
- * Human label for an SSO provider ("Google", "GitHub", …). Lives here (not
- * in lib/messaging) because content scripts must stay a single self-contained
- * IIFE: manifest-declared content scripts load as classic scripts, so any
- * runtime import from a shared module makes Rollup emit a chunk import and
- * Chrome rejects the bundle with "Cannot use import statement outside a
- * module". lib/messaging keeps its own copy for module contexts (popup).
- */
-export function ssoProviderLabel(p?: SsoProvider): string {
-  switch (p) {
-    case "google": return "Google";
-    case "github": return "GitHub";
-    case "apple": return "Apple";
-    case "microsoft": return "Microsoft";
-    case "custom": return "SSO";
-    default: return "SSO";
-  }
 }
 
 // Host fragment → provider. Substring match on the link hostname.
@@ -93,8 +66,6 @@ export function findOAuthButtons(root: ParentNode = document): OAuthOffer[] {
   const els = root.querySelectorAll("a[href], button, [role='button']");
   for (const el of els) {
     if (!(el instanceof HTMLElement) || !isVisible(el)) continue;
-    // Skip elements inside a password form's submit path — those are
-    // password-login submits, not SSO (their text rarely matches anyway).
     let provider: SsoProvider | null = null;
     if (el instanceof HTMLAnchorElement && el.href) {
       provider = providerFromHref(el.href);

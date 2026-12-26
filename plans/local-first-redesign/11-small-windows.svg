@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 350" width="760" height="350" role="img" aria-label="Sketches of the unlock window, the join request and the extension popup" font-family="Inter, system-ui, 'Ubuntu Sans', Ubuntu, 'Segoe UI', sans-serif">
+<title>Sketches of the unlock window, the join request and the extension popup</title>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#D89AC6"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#A3A9B4"/></marker><marker id="d" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#FF8F8F"/></marker></defs>
+<rect width="760" height="350" rx="12" fill="#0C0B13"/>
+<text x="20" y="32" fill="#A3A9B4" font-size="12.5" text-anchor="start">Unlock</text>
+<text x="270" y="32" fill="#A3A9B4" font-size="12.5" text-anchor="start">A computer wants to join</text>
+<text x="520" y="32" fill="#A3A9B4" font-size="12.5" text-anchor="start">Extension suggestions</text>
+<rect x="20" y="46" width="220" height="280" rx="12" fill="#160D1B" stroke="#4A4454" stroke-width="1.2"/>
+<rect x="270" y="46" width="220" height="280" rx="12" fill="#160D1B" stroke="#4A4454" stroke-width="1.2"/>
+<rect x="520" y="46" width="220" height="280" rx="12" fill="#160D1B" stroke="#4A4454" stroke-width="1.2"/>
+<rect x="108" y="76" width="44" height="44" rx="10" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="130" y="105" fill="#D89AC6" font-size="20" text-anchor="middle" font-weight="600">V</text>
+<text x="130" y="150" fill="#F2F4F7" font-size="15" text-anchor="middle" font-weight="600">Unlock Voult</text>
+<rect x="38" y="172" width="184" height="36" rx="6" fill="#1F1B24" stroke="#D89AC6" stroke-width="2"/>
+<text x="50" y="195" fill="#A3A9B4" font-size="12.5" text-anchor="start">Master password</text>
+<rect x="38" y="220" width="184" height="36" rx="6" fill="#3F072C" stroke="#D89AC6" stroke-width="1.2"/>
+<text x="130" y="243" fill="#F2F4F7" font-size="13" text-anchor="middle" font-weight="600">Unlock</text>
+<text x="130" y="290" fill="#D89AC6" font-size="12.5" text-anchor="middle">Use recovery file</text>
+<text x="288" y="78" fill="#F2F4F7" font-size="13.5" text-anchor="start" font-weight="600">MacBook wants to join</text>
+<text x="288" y="104" fill="#A3A9B4" font-size="12" text-anchor="start">Does it show this number?</text>
+<text x="380" y="148" fill="#F2F4F7" font-size="30" text-anchor="middle" font-weight="600">482 913</text>
+<text x="288" y="182" fill="#E0B34E" font-size="12" text-anchor="start">Only allow this if you&#x27;re</text>
+<text x="288" y="199" fill="#E0B34E" font-size="12" text-anchor="start">setting up a computer right now.</text>
+<rect x="288" y="220" width="184" height="36" rx="6" fill="#3F072C" stroke="#D89AC6" stroke-width="1.2"/>
+<text x="380" y="243" fill="#F2F4F7" font-size="13" text-anchor="middle" font-weight="600">Allow</text>
+<rect x="288" y="266" width="184" height="36" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="380" y="289" fill="#F2F4F7" font-size="13" text-anchor="middle">Don&#x27;t allow</text>
+<text x="538" y="78" fill="#F2F4F7" font-size="13.5" text-anchor="start" font-weight="600">github.com</text>
+<rect x="532" y="92" width="196" height="40" rx="6" fill="#1F1B24" stroke="#D89AC6" stroke-width="1.2"/>
+<text x="544" y="117" fill="#F2F4F7" font-size="12.5" text-anchor="start">sam@example.com</text>
+<rect x="532" y="140" width="196" height="40" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="544" y="165" fill="#F2F4F7" font-size="12.5" text-anchor="start">work@example.com</text>
+<polyline points="532,198 728,198" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<text x="538" y="220" fill="#A3A9B4" font-size="12" text-anchor="start">Saved for</text>
+<text x="538" y="236" fill="#A3A9B4" font-size="12" text-anchor="start">accounts.github.com</text>
+<rect x="532" y="248" width="196" height="40" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="544" y="273" fill="#D89AC6" font-size="12.5" text-anchor="start">Use here?</text>
+<text x="538" y="312" fill="#D89AC6" font-size="12.5" text-anchor="start">Generate a password</text>
+</svg>

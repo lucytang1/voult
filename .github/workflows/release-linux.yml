@@ -1,0 +1,91 @@
+name: Release (Linux)
+
+# Builds and checks the .deb. A `v<version>` tag also signs it and makes a draft
+# release; running it by hand on a branch only keeps the unsigned package.
+#
+# A tag needs these, and fails without them:
+#   variables  VOULT_MAINTAINER ("Name <address>"), VOULT_GOOGLE_CLIENT_ID,
+#              VOULT_GOOGLE_CLIENT_SECRET, VOULT_DROPBOX_APP_KEY (all public:
+#              they are readable in the programs)
+#   secrets    VOULT_SIGNING_KEY, VOULT_SIGNING_PASSPHRASE, in the `release`
+#              environment. Restrict that environment to `v*` tags and require
+#              a reviewer: whoever can run this job can read the key.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Actions are pinned to commits: a moved tag must not change what runs here.
+jobs:
+  build:
+    # The oldest runner we support: the package needs a libc at least this new.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VOULT_MAINTAINER: ${{ vars.VOULT_MAINTAINER }}
+    steps:
+      # The token is not left in .git/config for dependencies' build scripts.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - if: github.ref_type == 'tag'
+        name: A release can sign in to Drive and Dropbox
+        env:
+          GOOGLE_ID: ${{ vars.VOULT_GOOGLE_CLIENT_ID }}
+          GOOGLE_SECRET: ${{ vars.VOULT_GOOGLE_CLIENT_SECRET }}
+          DROPBOX_KEY: ${{ vars.VOULT_DROPBOX_APP_KEY }}
+        run: test -n "$GOOGLE_ID" && test -n "$GOOGLE_SECRET" && test -n "$DROPBOX_KEY"
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install -y dpkg-dev desktop-file-utils lintian shellcheck libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - run: cargo build --release --locked -p voultd -p voult-app -p voult-tray -p voult-browser-host
+        env:
+          VOULT_GOOGLE_CLIENT_ID: ${{ vars.VOULT_GOOGLE_CLIENT_ID }}
+          VOULT_GOOGLE_CLIENT_SECRET: ${{ vars.VOULT_GOOGLE_CLIENT_SECRET }}
+          VOULT_DROPBOX_APP_KEY: ${{ vars.VOULT_DROPBOX_APP_KEY }}
+      - run: packaging/linux/build-deb.sh ${{ github.ref_type == 'tag' && '--release' || '' }}
+      - run: packaging/linux/check-deb.sh target/deb/*.deb
+      - if: github.ref_type == 'tag'
+        name: The tag is the version
+        run: test "v$(dpkg-deb -f target/deb/*.deb Version)" = "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deb
+          path: target/deb/*.deb
+          if-no-files-found: error
+
+  # Apart from the build, so that no dependency's build script ever runs where
+  # the signing key is.
+  sign:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: deb
+          path: dist
+      - run: packaging/linux/sign.sh dist/*.deb
+        env:
+          VOULT_SIGNING_KEY: ${{ secrets.VOULT_SIGNING_KEY }}
+          VOULT_SIGNING_PASSPHRASE: ${{ secrets.VOULT_SIGNING_PASSPHRASE }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voult-linux-signed
+          path: dist/*
+          if-no-files-found: error
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

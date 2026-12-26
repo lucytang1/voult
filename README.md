@@ -1,211 +1,114 @@
-# Voult — Zero-Knowledge Password Manager
+# Voult
 
-> **Vault is the only identity.** No email, no user table — a client-generated UUID is the session principal. The server only ever sees ciphertext, KDF params, and a verifier HMAC. Master password, vault key, and plaintext never leave the device.
+A password manager for Linux that keeps your logins on your own computers. There is no account and no Voult server.
 
-Voult is a local-first password manager with an **Expo web client** and an **Actix-Web + SQLite API server**. Both sides are zero-knowledge. The client keeps a per-vault SQLite WASM (OPFS) intent log and IndexedDB device envelope; the server stores encrypted vault blobs with optimistic-concurrency versioning.
+**Voult is a beta. Nobody outside the project has reviewed its security.** Keep that in mind before you trust it with passwords you cannot afford to lose or leak.
 
----
+## How it works
 
-## Features
+- A background program (`voultd`) holds the encrypted vault. The app, the tray icon and the browser extension are windows onto it. Unlock once and all of them are unlocked. Lock one and all are locked.
+- Every computer has a full copy and works offline.
+- Computers on the same network sync directly. For computers that are never on together, Voult can leave encrypted changes in your own Google Drive or Dropbox. The provider cannot read them.
+- A recovery file, saved when you create the vault, opens it if you forget the master password.
 
-- **Vault-centric auth** — signup/login with vault ID + verifier, no account collection
-- **Zero-knowledge crypto (v2)** — PBKDF2-HMAC-SHA256 → HKDF (auth / vault-wrap) → random 256-bit vault key (AES-GCM), fresh IV per wrap/encrypt, non-exportable CryptoKeys
-- **Vault selection is the app state** — a `VaultState` union of `no_vault` / `locked(vaultId)` / `unlocked(vaultId, vaultKey)`. The vault key lives inside the union, so "unlocked without a key" cannot be constructed. Lock wipes keys and decrypted vault but keeps session and device envelope; unlock re-derives locally without a network round-trip
-- **Per-vault isolation** — one OPFS database file and one IndexedDB record per vault; multiple vaults can coexist in one browser profile without leaking
-- **Offline-first sync** — encrypted intent log (create/update/delete) with deterministic merge (idempotent create, last-write-wins update, sticky delete, quarantine) and server compare-and-swap versioning
-- **Google Drive appDataFolder** — optional encrypted backup via OAuth under `/api/google/*`
-- **Clean UI** — NativeWind/Tailwind, lucide icons, three-pane vault view
+It stores logins and notes in folders, fills logins in Chrome-based browsers, keeps password history, and imports from Chrome, Bitwarden and 1Password. It does not do one-time codes or passkeys. There is no macOS, Windows or phone app.
 
----
+## What it protects against, and what it cannot
 
-## Architecture
-
-```
-apps/client  (Expo Router, Zustand + TanStack Query, NativeWind)
-  └─> SQLite WASM + OPFS (per-vault) + IndexedDB (per-vault device key) + sessionStorage lock flag
-            ↕  HTTPS /api  (HttpOnly cookie `voult_session = vault_id`, withCredentials)
-apps/server  (crate `pass-manager`, Actix-Web, SeaORM SQLite, single migration)
-  └─> vault, google_token, cloud_binding, oauth_state, google_pending_token
-launcher     (macOS tray → spawns server binary)
-```
-
-**Trust boundary:** the server stores only ciphertext, IV, salt, iterations, crypto version, wrapped vault key, and verifier. It never sees master password, vault key, or plaintext.
-
-High-level flow: master password → PBKDF2 → HKDF(auth) = verifier (sent) + HKDF(vault-wrap) wraps random vault key → encrypt vault JSON → register/auth → cookie session → fetch vault → decrypt locally.
-
----
-
-## Tech Stack
-
-| Layer | Stack |
+| Somebody who | Can |
 |---|---|
-| Client | Expo SDK 55, React 19, React Native 0.83, expo-router, Zustand 5, TanStack Query 5, Axios, NativeWind 5 (Tailwind v4), lucide-react, sqlite-wasm (OPFS) |
-| Server | Rust `pass-manager` crate, Actix-Web 4, SeaORM 2 (SQLite), cookie session store, CORS |
-| Storage | SQLite (server) + SQLite WASM OPFS + IndexedDB (client) |
-| Build | patch-package, Tailwind PostCSS, SeaORM migration |
+| Copies the disk of a powered-off or locked computer | Only try to guess your master password. Each guess is deliberately slow (Argon2id) |
+| Gets into your Drive or Dropbox | See file sizes and times, delete or hold back files. Not read or forge them |
+| Has your recovery file and your Drive, Dropbox or disk | Read your vault |
+| Is on the same network | See that Voult is there. Not connect |
+| Gives you a malicious web page | Get a login only if you pick one for that address |
+| Takes over the browser extension | Ask for logins while Voult is unlocked. Not export, change the password or manage computers |
+| Runs malware as you while Voult is unlocked | Read your vault. Voult does not defend against this |
 
----
+Also know this:
 
-## Project Layout
+- Removing a lost computer stops it getting anything new. It keeps what it already had. Change the passwords that matter.
+- After removing a stolen computer, sign it out of Drive or Dropbox too. While it can still reach that folder it can push your other computers out until you use the recovery file.
+- A thief who has one of your computers **unlocked** can also push the others out. The recovery file takes control back.
+- A new computer that restores from Drive or Dropbox alone cannot tell whether it was given old data.
+- "Delete permanently" removes an item from Voult, but its encrypted bytes stay in the history.
+- Clipboard history tools may keep a copy of what you copy.
+- Lose the recovery file and forget the password, or lose every computer without Drive or Dropbox set up, and the vault is gone. Nobody can reset it.
 
-```
-voult/
-├─ apps/client/               # Expo web app (routes: /, /auth/signup, /lock, /home, /vault/*)
-├─ apps/server/               # Rust API (serves /api + static client bundle)
-│  └─ migration/              # vault-centric initial migration
-├─ crates/logger/             # shared Rust logger (server + launcher root files)
-├─ launcher/                  # macOS tray launcher
-├─ AGENTS.md                  # contributor gotchas & commands
-├─ SECURITY_AND_FEATURE_ROADMAP.md  # audited backlog
-├─ SESSION_ARCHITECTURE_PLAN.md     # historical session design
-└─ .env.example
-```
+## Install
 
----
-
-## Quick Start
-
-### Prerequisites
-
-- Node 20+ / npm 10+
-- Rust stable (cargo)
-- macOS for `launcher` (optional)
-
-### 1) Client — install & prepare WASM
+You need Ubuntu 24.04 or newer, or a Debian release with libraries at least as new, and a Vulkan driver. GNOME is what gets tested. Download the `.deb` and its `SHA256SUMS` files from the releases page (TODO-USER: link; also say where to get the key fingerprint).
 
 ```sh
-cd apps/client
-npm install                 # runs patch-package via postinstall
-npm run sync:sqlite-web     # REQUIRED before web export — copies sqlite-wasm assets to public/sqlite
+gpg --import voult-release-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS
+sudo apt install ./voult_*.deb
 ```
 
-### 2) Client — build web bundle
+Open **Voult** from your applications. It also starts, locked, at each login. On GNOME the tray icon needs the AppIndicator extension. Removing the package keeps your vault in `~/.local/share/voult`.
+
+## Browser extension
+
+The extension is not part of the `.deb`. Get it from TODO-USER (extension store link), or build it and load it yourself (below). It needs the Voult app and stores no vault.
+
+It works in Chrome and Chromium, and is set up for Brave, Edge and Vivaldi too. Only Chrome is covered by the automated tests. Browsers installed as Snap or Flatpak cannot use it.
+
+The first time, Voult asks whether to allow the browser. Then click a sign-in field, or press Ctrl+Shift+L. Voult never fills on page load and never submits.
+
+## First steps
+
+1. Open Voult and choose **Create a new vault**.
+2. Choose a master password of at least 8 characters. Longer is much better.
+3. Save the recovery file. Nothing is stored until you do.
+4. Optionally connect Drive or Dropbox and add the browser extension.
+
+Voult locks when the screen locks, when the computer sleeps, after 15 idle minutes (changeable) and when you press Ctrl+L.
+
+## A second computer
+
+1. On the first computer, unlock Voult. To connect over the network, open **Devices** and choose **Add a computer**.
+2. On the new computer, choose **I already have Voult on another computer**, then the network or your Drive or Dropbox.
+3. Both show a six-digit number. If they match, allow it on the first computer and confirm on the new one.
+4. Type your master password on the new computer.
+
+Only allow a request while you are setting up a computer.
+
+## Recovery file
+
+A one-page PDF that opens your vault without the master password. Keep it somewhere safe, and not in the Drive or Dropbox account Voult syncs with.
+
+- **Forgot the password:** choose **Forgot password?** on the unlock window.
+- **Lost every computer:** choose **Restore from a recovery file** and sign in to Drive or Dropbox.
+- **File lost or seen by somebody:** make a new one in Settings. If you no longer have the old one and somebody else may, start a new vault instead: the old file can still take over.
+
+## Build from source
+
+You need Linux, [rustup](https://rustup.rs) (the version is pinned in `rust-toolchain.toml`) and:
 
 ```sh
-npm run build:web           # builds to dist/ (same-origin /api) and runs the artifact gate
-# or dev server
-npm run web                 # http://localhost:8081
-npx tsc --noEmit            # typecheck
+sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+cargo build --release -p voultd -p voult-app -p voult-tray -p voult-browser-host
+target/release/voult-app          # starts voultd itself; uses your real data folder
 ```
 
-### 3) Server — run API + static site
+A package (needs `dpkg-dev` and `python3`): `packaging/linux/build-deb.sh`, then find it in `target/deb/`.
+
+Drive and Dropbox are offered only if the build had `VOULT_GOOGLE_CLIENT_ID`, `VOULT_GOOGLE_CLIENT_SECRET` and `VOULT_DROPBOX_APP_KEY` set (your own OAuth apps).
+
+The extension (Node 22.18 or newer):
 
 ```sh
-cd apps/server
-cargo run                   # http://localhost:8080  (API at /api, serves client dist at /)
-# Full local run needs client build first — server warns and serves API-only if dist/ missing
+cd apps/extension && npm ci && npm run build
+../../target/release/voult-browser-host --install    # only needed without the .deb
 ```
 
-Build order for a full run is client `build:web` → server `cargo run`. Migrations run automatically on startup.
+Then open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick `apps/extension/dist`.
 
----
+## More
 
-## Configuration
+- [Design and threat model](plans/local-first-redesign.md)
+- [What a hostile party can still do](crates/voult-core/DESIGN.md), section 9
+- [Browser extension](apps/extension/README.md)
+- [For contributors and coding agents](AGENTS.md)
 
-All env vars are optional with per-install defaults. Loaded from the current directory `.env`, then bundled resources, then `~/Library/Application Support/Voult/.env`.
-
-| Var | Default | Notes |
-|---|---|---|
-| `VOULT_ENV` | `production` | `development` → DB in `apps/server/voult.db`; `production` → `~/Library/Application Support/Voult/voult.db` |
-| `VOULT_LOG_LEVEL` | `log` | `debug` / `log` / `warn` / `error` (case-insensitive; `info` aliases `log`). Controls all server and launcher logging, including Actix, SeaORM/SQLx, and other `log`-facade records through the global backend. `RUST_LOG` is ignored. |
-| `DATABASE_URL` | `sqlite://…?mode=rwc` per `VOULT_ENV` | SQLite connection string |
-| `SESSION_COOKIE_KEY` | per-install `~/Library/Application Support/Voult/session.key` (0600, 64B base64) | Must be ≥64 chars if provided, else ignored with warning |
-| `STATIC_DIR` | probe `Resources/dist` (Voult.app) then `../client/dist` | Override for custom bundle location |
-| `CORS_ORIGINS` | `http://localhost:8081,http://127.0.0.1:8081` | Comma-separated, credentials enabled |
-| `SESSION_COOKIE_SECURE` | `false` | Set `true` in prod with TLS |
-| `VOULT_HTTPS` | off | Set `1` only when the browser-facing origin is HTTPS (direct or trusted TLS proxy). Enables HSTS and CSP `upgrade-insecure-requests`; leave off for loopback HTTP. Does not set `SESSION_COOKIE_SECURE`. |
-| `SESSION_COOKIE_SAME_SITE` | `lax` | `strict` / `lax` / `none` |
-| `SESSION_TTL_SECONDS` | `604800` (7d idle) | Persistent session TTL |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Enable Drive sync; also need `GOOGLE_OAUTH_REDIRECT_URI` |
-
-See `.env.example` for a copy-paste template.
-
-### Env files in Git worktrees
-
-`.env` files are deliberately gitignored, so `git worktree add` cannot copy them. The repo ships a `post-checkout` hook that discovers the ignored `.env` / `.env.*` files in the main checkout and symlinks the missing ones into each new linked worktree. Existing files are never overwritten, and the links stay gitignored. Templates and copies inside ignored build/dependency directories are skipped.
-
-Enable it once per clone:
-
-```sh
-./scripts/env-worktrees.sh setup
-```
-
-This sets the repo-local `core.hooksPath` to `.githooks` and backfills existing worktrees. New worktrees created with `git worktree add` are handled automatically. If `core.hooksPath` is already set to another directory, `setup` stops rather than replacing it; merge `.githooks/post-checkout` into that directory manually.
-
-Git has no "worktree created" hook, so tools that bypass hooks (manual copies, `git worktree add --no-checkout` before the first checkout, or hooks disabled) cannot be intercepted. Repair those worktrees with:
-
-```sh
-./scripts/env-worktrees.sh sync --all
-```
-
-Hook configuration is local to a clone and is not copied by `git clone`, so run `setup` again after cloning.
-
----
-
-## Auth & Storage
-
-**Vault state machine:** `no_vault` → landing page; `locked` → lock screen; `unlocked` → home. Routing reads `vault.status` off the same union that holds the key, so the screen and the key material cannot disagree. The bootstrap tries to restore a session then silently unlock with the device key; a persisted lock record prevents auto-unlock after an explicit lock.
-
-The server session (HttpOnly cookie naming a vault) is tracked orthogonally to this state — it is an authorization fact, not an identity fact. The selected vault is the app's identity; there is no user or email.
-
-**Per-vault namespacing:**
-
-| Store | Key | Lifecycle |
-|---|---|---|
-| SQLite OPFS | `file:voult-<vaultId>.db` (intent + client state) | Opened after session, closed on lock / session expiry |
-| IndexedDB `voult` | `vault:<vaultId>` (device key + envelope) | Per-vault; expiry teardown deletes only the active vault's records |
-| Zustand | vault key, auth key, session, decrypted vault, lock metadata | In-memory; lock wipes keys but keeps session and envelope |
-| Query cache | TanStack Query | Cleared on session expiry |
-| `sessionStorage["voult.locked"]` | profile-global flag | Survives reload so the lock screen is not auto-unlocked |
-
-Session loss is centralized (close DB → wipe keys/plaintext → mark the server session missing → clear cache) and invoked by the 401 interceptor. It **retains** the vault selection and the local device key: an expired cookie is an authorization fact, not a change of identity, so you stay on your own vault's lock screen and re-authenticate with the master password. There is **no logout button** — switching and creating vaults are the supported ways to change the selected vault. Settings → Security offers "Forget this device" to revoke the retained device key.
-
----
-
-## Sync & Conflict Resolution
-
-Offline-first intent table → encrypt operation JSON with vault key → persist intent → optimistic UI update → schedule sync.
-
-Sync pins the vault ID, loads the server snapshot, replays intents with a deterministic merge, re-encrypts the merged vault, and pushes with compare-and-swap. Network errors back off; version conflicts retry (bounded). A scheduler coalesces window-focus / online / intent-created / forced triggers.
-
-Merge policy: idempotent create, last-write-wins update, sticky delete, quarantine on malformed or decrypt-fail intents.
-
----
-
-## Google Drive Sync
-
-Vault-scoped tokens and bindings under `/api/google/*`. A pending-state OAuth flow handles first-time imports without an existing session. The home screen and vault chooser surface connection status, file ID, revision, and an Enable sync action.
-
----
-
-## Gotchas
-
-- COOP/COEP headers are required for SharedArrayBuffer (sqlite-wasm OPFS) — set on both server responses and the client's `_headers`. Don't remove.
-- Web security headers live in `apps/server/src/security_headers.rs` and are registered outermost. The CSP pins Expo's one inline hydration script by hash and allows `wasm-unsafe-eval` + same-origin workers for SQLite; if `npm run build:web` reports a new hash, update that file and `apps/client/public/_headers` together. `_headers` is the TLS static-host mirror and is ignored by Actix.
-- `/debug` is deleted, not dev-gated. `npm run build:web` runs `scripts/check-web-dist.mjs`, which fails on debug artifacts, source maps, secret-shaped strings, telemetry SDKs, and unlisted network hosts.
-- Server never handles plaintext — all crypto lives client-side; the session cookie stores only the vault ID.
-- Crypto hierarchy: PBKDF2 → HKDF auth / vault-wrap → random vault key (AES-GCM) + device-key wrap.
-- There is no server device table or logout endpoint — device envelope is client-only; session invalidation is cookie teardown.
-
----
-
-## Documentation
-
-- `apps/client/architecture.md` — vault schemas, login and add-item flows, storage table
-- `apps/client/conflict-resolution.md` — merge policy
-- `apps/server/architecture.md` — server API contracts
-- `SECURITY_AND_FEATURE_ROADMAP.md` — audited backlog and release security checklist
-- `SESSION_ARCHITECTURE_PLAN.md` — historical session and device-unlock plan
-- `AGENTS.md` — build commands, env/config, and contributor gotchas
-
----
-
-## Security Notes
-
-Zero-knowledge protects honest-but-curious storage, but a compromised server that replaces the web bundle or an XSS / supply-chain compromise in the same origin can still access plaintext while unlocked. The web app ships a strict CSP and response-header policy, and `npm run build:web` gates the artifact, but those do not stop a malicious replacement bundle served from the same origin. See the roadmap for remaining gaps (KDF strength, static verifier, rate limits, etc.). This repo is not a certified security audit.
-
----
-
-## License
-
-Private / unlicensed — all rights reserved unless a `LICENSE` file is added.
+Licence: TODO-USER (none chosen yet; all rights reserved). Contact and security reports: TODO-USER.

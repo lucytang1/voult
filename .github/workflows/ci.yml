@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain comes from rust-toolchain.toml.
+      - run: rustup show
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils ghostscript libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features voult-core/testkit -- -D warnings
+      - run: cargo test --workspace --features voult-core/testkit
+
+  # The crates without a UI must stay portable (plan section 12).
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo test -p voult-core -p voult-proto -p voult-store --features voult-core/testkit
+
+  extension:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  # Every device order must converge: 100,000 random histories a night for each
+  # test. Together they take about ten CPU hours, so each gets its own machine.
+  convergence:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: convergence, test: edits_delivered }
+          - { suite: convergence, test: membership_changes }
+          - { suite: adversary, test: a_replaced_file_alone }
+          - { suite: adversary, test: stolen_computers_without_a_file }
+          - { suite: adversary, test: stolen_computers_with_a }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      # A renamed test must fail here, not match nothing and pass.
+      - run: |
+          set -o pipefail
+          cargo test --release -p voult-core --features testkit --test ${{ matrix.suite }} -- ${{ matrix.test }} | tee run.log
+          grep -q "1 passed" run.log
+        env:
+          VOULT_CASES: "100000"
+          VOULT_THREADS: "4"

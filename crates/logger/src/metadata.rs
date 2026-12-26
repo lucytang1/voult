@@ -225,7 +225,7 @@ mod tests {
         let error = MetaValue::error("connection refused");
         assert!(matches!(error, MetaValue::Error(value) if value == "connection refused"));
 
-        let unknown = MetaValue::unknown(&Some(7));
+        let unknown = MetaValue::unknown(Some(7));
         assert!(matches!(unknown, MetaValue::Unknown(value) if value == "Some(7)"));
     }
 }

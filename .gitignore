@@ -7,3 +7,5 @@ voult.db
 *.dmg
 *.tar.gz
 plans
+__pycache__/
+Cargo.lock

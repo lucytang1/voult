@@ -1,0 +1,6 @@
+name,url,username,password,note
+example.com,https://www.example.com/login?next=%2F,ada@example.com,correct horse battery,
+Intranet,http://localhost:8080/admin,admin,"pa,ss""word",
+Phone app,android://3f9a2c@com.example.app/,ada,app-secret,
+example.org,https://example.org/,ada,s3cret,"Security question
+answer: blue"

@@ -38,12 +38,7 @@ pub(crate) fn color_enabled() -> bool {
     if std::env::var_os("NO_COLOR").is_some() {
         return false;
     }
-    if let Some(term) = std::env::var_os("TERM") {
-        if term.to_string_lossy().eq_ignore_ascii_case("dumb") {
-            return false;
-        }
-    }
-    true
+    !std::env::var_os("TERM").is_some_and(|t| t.to_string_lossy().eq_ignore_ascii_case("dumb"))
 }
 
 /// Pure line renderer, kept separate from stderr for unit tests.
@@ -192,7 +187,7 @@ mod tests {
     fn renders_error_and_unknown_metadata() {
         let metadata = crate::metadata! {
             "cause" => MetaValue::error("connection refused"),
-            "raw" => MetaValue::unknown(&Some(7)),
+            "raw" => MetaValue::unknown(Some(7)),
         };
 
         let rendered = line(metadata, false);

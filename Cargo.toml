@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop", "apps/tray"]
+
+# Debug info for a GPUI build runs to many gigabytes. Keep line numbers for our
+# own code only, and nothing for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+# Argon2id at 256 MiB takes many seconds unoptimised, so key derivation and the
+# bulk primitives are always built with full optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 4

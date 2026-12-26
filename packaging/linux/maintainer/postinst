@@ -1,0 +1,52 @@
+#!/bin/sh
+set -e
+
+#COMMON#
+
+# Restarts the daemon of one account through its own systemd, so that it gets
+# the environment of the desktop session.
+start_for() {
+    uid=$1
+    [ -d /run/systemd/system ] && [ -S "/run/user/$uid/systemd/private" ] || return 1
+    name=$(id -nu "$uid") || return 1
+    # A session of its own and no descriptor of ours: the account owns what runs
+    # here, and must not reach the terminal the upgrade was started from.
+    user_systemctl() {
+        setsid --wait runuser -u "$name" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+            timeout 30 systemctl --user "$@" </dev/null >/dev/null 2>&1
+    }
+    user_systemctl daemon-reload || return 1
+    # Forget earlier failures, or the start limit could refuse this start.
+    user_systemctl reset-failed voultd.service || true
+    user_systemctl start voultd.service
+}
+
+# Only an upgrade has anything to restart. A first install starts nothing: the
+# service starts at the next login, and opening the app starts it sooner.
+if [ "$1" = configure ] && [ -n "$2" ]; then
+    stop_helpers
+    daemons=
+    for pid in $(pids_of voultd); do
+        uid=$(stat -c %u "/proc/$pid") || continue
+        daemons="$daemons $pid:$uid"
+    done
+    # shellcheck disable=SC2046 # a list of numbers
+    stop_daemons $(for d in $daemons; do echo "${d%:*}"; done)
+    restart=
+    for d in $daemons; do
+        uid=${d#*:}
+        if readlink "/proc/${d%:*}/exe" >/dev/null 2>&1; then
+            echo "voult: choose Quit in the tray of user $uid, then open Voult again." >&2
+        else
+            case " $restart " in *" $uid "*) ;; *) restart="$restart $uid" ;; esac
+        fi
+    done
+    for uid in $restart; do
+        if start_for "$uid"; then
+            echo "voult: restarted for user $uid; the vault is locked."
+        else
+            echo "voult: stopped for user $uid; it starts again when Voult is opened."
+        fi
+    done
+fi
+exit 0

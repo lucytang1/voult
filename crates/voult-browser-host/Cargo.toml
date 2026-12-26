@@ -1,0 +1,11 @@
+[package]
+name = "voult-browser-host"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Connects the Voult browser extension to the daemon"
+
+[dependencies]
+voult-proto = { path = "../voult-proto" }
+serde_json = "1"
+zeroize = "1.9"

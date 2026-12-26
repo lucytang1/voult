@@ -1,74 +1,64 @@
-// Login-form discovery for the content isolate.
-//
-// Heuristic order (first hit wins per form):
-//  1. autocomplete attributes (current-password / username / email)
-//  2. input types (password + text/email peer in the same form)
-//  3. nearest preceding visible text input (orphan fields, no <form>)
-// Only the top frame is scanned (content.ts returns early otherwise), and
-// only visible, enabled fields qualify — hidden/off-screen inputs are a
-// credential-harvesting pattern and are never filled.
+// Login-form discovery. Only visible, enabled fields count: hidden inputs are
+// a credential-harvesting pattern and are never filled.
+
+import { looksLikeUsername, newPasswordIndexes } from "./fields.ts";
 
 export interface LoginForm {
-  /** Stable key for this form within the page (dedupe + banner scoping). */
-  key: string;
   password: HTMLInputElement;
   username: HTMLInputElement | null;
 }
 
-function isVisible(el: HTMLElement): boolean {
-  if (el.hidden) return false;
-  if (el instanceof HTMLInputElement && el.disabled) return false;
+export function isVisible(el: HTMLElement): boolean {
+  if (el instanceof HTMLInputElement && (el.disabled || el.readOnly)) return false;
   const rect = el.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return false;
-  const style = window.getComputedStyle(el);
-  return style.visibility !== "hidden" && style.display !== "none";
+  if (rect.width < 2 || rect.height < 2) return false;
+  if (rect.right + window.scrollX <= 0 || rect.bottom + window.scrollY <= 0) return false;
+  return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 }
 
 function visibleInputs(root: ParentNode, selector: string): HTMLInputElement[] {
-  return [...root.querySelectorAll<HTMLInputElement>(selector)].filter(
-    (el) => el instanceof HTMLInputElement && isVisible(el),
-  );
+  return [...root.querySelectorAll<HTMLInputElement>(selector)].filter(isVisible);
 }
 
 function usernamePeer(password: HTMLInputElement): HTMLInputElement | null {
   const form = password.form;
   const scope: ParentNode = form ?? document;
-  // 1. Explicit autocomplete hints.
-  const hinted = visibleInputs(
-    scope,
-    'input[autocomplete="username"], input[autocomplete="email"]',
-  );
+  const hinted = visibleInputs(scope, 'input[autocomplete~="username"], input[autocomplete~="email"]');
   if (hinted[0]) return hinted[0];
-  // 2. Typed peers in the same scope.
-  const typed = visibleInputs(scope, 'input[type="text"], input[type="email"]');
-  if (form && typed[0]) return typed[0];
-  // 3. Nearest preceding visible text input (covers orphan fields).
-  const all = visibleInputs(document, 'input[type="text"], input[type="email"]');
-  const prev = all.filter((el) => el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_PRECEDING);
-  if (prev.length) return prev[prev.length - 1];
-  if (!form && typed[0]) return typed[0];
-  return null;
-}
-
-/** All qualifying login forms currently in the top-frame document. */
-export function findLoginForms(): LoginForm[] {
-  const passwords = visibleInputs(document, 'input[type="password"]');
-  return passwords.map((password, i) => {
-    const form = password.form;
-    const key = form?.action
-      ? `form:${form.action}:${i}`
-      : `orphan:${fieldPath(password)}`;
-    return { key, password, username: usernamePeer(password) };
-  });
-}
-
-function fieldPath(el: HTMLElement): string {
-  const parts: string[] = [];
-  let cur: HTMLElement | null = el;
-  for (let depth = 0; depth < 4 && cur; depth++) {
-    const siblings = cur.parentElement ? [...cur.parentElement.children] : [];
-    parts.unshift(`${cur.tagName}[${siblings.indexOf(cur)}]`);
-    cur = cur.parentElement;
+  if (form) {
+    const typed = visibleInputs(form, 'input[type="text"], input[type="email"], input:not([type])');
+    if (typed[0]) return typed[0];
   }
-  return parts.join(">");
+  // The nearest text field before the password, for fields outside a form.
+  const before = visibleInputs(document, 'input[type="text"], input[type="email"]').filter(
+    (el) => el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  return before.at(-1) ?? null;
+}
+
+export function findLoginForms(): LoginForm[] {
+  return visibleInputs(document, 'input[type="password"]').map((password) => ({
+    password,
+    username: usernamePeer(password),
+  }));
+}
+
+/** The password fields around `field` that expect a new password. */
+export function newPasswordFields(field: HTMLInputElement): HTMLInputElement[] {
+  const all = visibleInputs(field.form ?? document, 'input[type="password"]');
+  return newPasswordIndexes(all.map((el) => el.getAttribute("autocomplete") ?? "")).map((i) => all[i]);
+}
+
+/** The username field of a page that asks for it before the password. */
+export function usernameOnlyField(): HTMLInputElement | null {
+  return visibleInputs(document, "input").find(isUsername) ?? null;
+}
+
+export function isUsername(el: HTMLInputElement): boolean {
+  return looksLikeUsername({
+    type: el.type,
+    autocomplete: el.getAttribute("autocomplete") ?? "",
+    name: el.name,
+    id: el.id,
+  });
 }

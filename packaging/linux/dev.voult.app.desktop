@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Voult
+GenericName=Password Manager
+Comment=Keep your passwords on your own computers
+Exec=voult-app
+Icon=voult
+Terminal=false
+Categories=Utility;Security;
+Keywords=password;vault;login;secret;
+StartupNotify=true
+StartupWMClass=dev.voult.app

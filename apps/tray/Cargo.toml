@@ -1,0 +1,11 @@
+[package]
+name = "voult-tray"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "The Voult tray icon"
+
+[dependencies]
+voult-proto = { path = "../../crates/voult-proto" }
+logger = { path = "../../crates/logger" }
+ksni = { version = "0.3", features = ["blocking"] }

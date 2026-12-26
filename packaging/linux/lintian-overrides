@@ -1,0 +1,3 @@
+# Google Chrome reads the manifests of native messaging hosts from there and
+# nowhere else.
+voult: dir-or-file-in-etc-opt [etc/opt/chrome/*]

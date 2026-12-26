@@ -1,18 +1,18 @@
-//! Small shared logger for the Voult server and launcher.
+//! Small shared logger for the Voult daemon and its clients.
 //! [`init`] also installs this crate as the global `log` backend, so records
-//! from Actix, SeaORM/SQLx, and other dependencies use the same filter,
+//! from dependencies use the same filter,
 //! formatter, and stderr sink. There can only be one global backend; a
 //! pre-existing backend is reported and left in place.
 //!
 //! ```ignore
-//! use logger::{logger, LauncherContext, Logger, Metadata};
+//! use logger::{logger, Logger, Metadata, VoultContext};
 //!
 //! // Default instance, context "logger".
-//! logger.log("Starting server", Metadata::new());
+//! logger.log("Starting", Metadata::new());
 //!
 //! // Typed app context.
-//! let process = Logger::create(LauncherContext::Process);
-//! process.error(&err, Metadata::new());
+//! let sync = Logger::create(VoultContext::Sync);
+//! sync.error(&err, Metadata::new());
 //! ```
 //!
 //! See `README.md` for the `VOULT_LOG_LEVEL` filter, metadata arms, and output
@@ -23,15 +23,12 @@
 mod backend;
 mod context;
 mod format;
-mod formatter;
 mod level;
 mod metadata;
 
 use std::{fmt, sync::OnceLock};
 
-pub use context::{
-    DefaultContext, LauncherContext, LauncherLogger, LogContext, ServerContext, ServerLogger,
-};
+pub use context::{DefaultContext, LogContext, VoultContext, VoultLogger};
 pub use level::{Level, LevelFilter, ParseLevelError};
 pub use metadata::{MetaValue, Metadata};
 
@@ -44,8 +41,7 @@ static FILTER: OnceLock<LevelFilter> = OnceLock::new();
 /// backend.
 ///
 /// Idempotent: a second call returns the first result and does not re-read the
-/// environment. Call this after dotenv loading and before the first log call if
-/// the environment value should apply.
+/// environment. Call this before the first log call.
 pub fn init() -> LevelFilter {
     let filter = *FILTER.get_or_init(LevelFilter::from_env);
     backend::install(filter);
@@ -75,8 +71,7 @@ pub struct Logger<C: LogContext> {
 }
 
 impl<C: LogContext> Logger<C> {
-    /// Create a logger from a typed context, e.g. [`ServerContext::Auth`] or
-    /// [`LauncherContext::Process`].
+    /// Create a logger from a typed context, e.g. [`VoultContext::Sync`].
     pub const fn create(context: C) -> Self {
         Self { context }
     }

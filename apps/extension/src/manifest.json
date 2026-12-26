@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Voult",
-  "version": "0.1.0",
-  "description": "Voult password manager: save logins and fill them on login pages. Zero-knowledge — the server only ever sees ciphertext.",
+  "version": "0.2.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvsYeAflhUfGQSP9W2cMScKWXp7Ec+zF1DvnG8EUZ37aDJjErUFzVlefUIMhI84vCmxKccYZeVvemxjkzRWB8pC9Eve+4vhuwZ2NjvujD0eGYb+BWg/3Gd4F9caLLZIGpi1Gs4OaJ3TujR9Obe7tffaGQQ7pKaHlpzFIkg6SwrVQYryMLqBnxpRmbEQLQsDMQaOHiinDQvy3dVEIs94m++otdP1j337Yxud52ac1EbL3HlV7fAPTKaavaQ4z2wWuP2wOgnAmJwfFtKoTdJrwC8xCNRgMAQDb5Qhkxr41HZFsmn0CYo17YX3E/kFCZ1MJ/Qw+gt9awRLI0IOAWO+iwWwIDAQAB",
+  "description": "Fill and save your logins with the Voult app on this computer.",
   "minimum_chrome_version": "120",
   "action": {
     "default_popup": "popup.html",
@@ -14,14 +15,25 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://*.localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
       "all_frames": false
     }
   ],
-  "permissions": ["storage", "activeTab", "scripting", "idle", "alarms"],
-  "host_permissions": ["http://localhost:8080/*"],
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
   "commands": {
     "fill-best-match": {
       "suggested_key": {

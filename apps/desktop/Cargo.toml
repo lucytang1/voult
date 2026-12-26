@@ -1,0 +1,20 @@
+[package]
+name = "voult-app"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "The Voult desktop app"
+
+[dependencies]
+voult-core = { path = "../../crates/voult-core" }
+voult-proto = { path = "../../crates/voult-proto" }
+logger = { path = "../../crates/logger" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+gpui-component = "1.1"
+anyhow = "1"
+serde_json = "1"
+zeroize = "1.9"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = "0.3"
+rustix = { version = "1", features = ["process"] }

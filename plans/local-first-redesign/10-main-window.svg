@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" width="760" height="440" role="img" aria-label="Sketch of the main window: folders, logins and details" font-family="Inter, system-ui, 'Ubuntu Sans', Ubuntu, 'Segoe UI', sans-serif">
+<title>Sketch of the main window: folders, logins and details</title>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#D89AC6"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#A3A9B4"/></marker><marker id="d" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#FF8F8F"/></marker></defs>
+<rect width="760" height="440" rx="12" fill="#0C0B13"/>
+<rect x="12" y="12" width="736" height="416" rx="12" fill="#160D1B" stroke="#4A4454" stroke-width="1.2"/>
+<polyline points="12,52 748,52" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<text x="30" y="38" fill="#F2F4F7" font-size="14" text-anchor="start" font-weight="600">Voult</text>
+<rect x="220" y="20" width="300" height="24" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="232" y="36" fill="#A3A9B4" font-size="12" text-anchor="start">Search</text>
+<text x="686" y="37" fill="#A3A9B4" font-size="12" text-anchor="end">Synced 2 min ago</text>
+<text x="730" y="37" fill="#D89AC6" font-size="12" text-anchor="end">Lock</text>
+<polyline points="160,52 160,428" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<polyline points="420,52 420,428" fill="none" stroke="#4A4454" stroke-width="1.6"/>
+<rect x="22" y="64" width="128" height="30" rx="6" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="34" y="84" fill="#F2F4F7" font-size="12.5" text-anchor="start">All items</text>
+<text x="140" y="84" fill="#F2F4F7" font-size="12" text-anchor="end">48</text>
+<text x="34" y="114" fill="#A3A9B4" font-size="12.5" text-anchor="start">Work</text>
+<text x="140" y="114" fill="#A3A9B4" font-size="12" text-anchor="end">17</text>
+<text x="34" y="144" fill="#A3A9B4" font-size="12.5" text-anchor="start">Personal</text>
+<text x="140" y="144" fill="#A3A9B4" font-size="12" text-anchor="end">26</text>
+<text x="34" y="174" fill="#A3A9B4" font-size="12.5" text-anchor="start">Unfiled</text>
+<text x="140" y="174" fill="#A3A9B4" font-size="12" text-anchor="end">5</text>
+<text x="34" y="366" fill="#A3A9B4" font-size="12.5" text-anchor="start">Trash</text>
+<text x="34" y="390" fill="#A3A9B4" font-size="12.5" text-anchor="start">Devices</text>
+<text x="34" y="414" fill="#A3A9B4" font-size="12.5" text-anchor="start">Settings</text>
+<rect x="170" y="64" width="240" height="46" rx="6" fill="#3F072C" stroke="#D89AC6" stroke-width="1.2"/>
+<rect x="180" y="73" width="28" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="194" y="92" fill="#D89AC6" font-size="13" text-anchor="middle" font-weight="600">G</text>
+<text x="218" y="84" fill="#F2F4F7" font-size="12.5" text-anchor="start" font-weight="600">GitHub</text>
+<text x="218" y="100" fill="#F2F4F7" font-size="11.5" text-anchor="start">sam@example.com</text>
+<rect x="180" y="125" width="28" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="194" y="144" fill="#D89AC6" font-size="13" text-anchor="middle" font-weight="600">B</text>
+<text x="218" y="136" fill="#F2F4F7" font-size="12.5" text-anchor="start" font-weight="600">Bank</text>
+<text x="218" y="152" fill="#A3A9B4" font-size="11.5" text-anchor="start">sam.w</text>
+<rect x="180" y="177" width="28" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="194" y="196" fill="#D89AC6" font-size="13" text-anchor="middle" font-weight="600">L</text>
+<text x="218" y="188" fill="#F2F4F7" font-size="12.5" text-anchor="start" font-weight="600">Library card</text>
+<text x="218" y="204" fill="#A3A9B4" font-size="11.5" text-anchor="start">note</text>
+<rect x="180" y="229" width="28" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="194" y="248" fill="#D89AC6" font-size="13" text-anchor="middle" font-weight="600">M</text>
+<text x="218" y="240" fill="#F2F4F7" font-size="12.5" text-anchor="start" font-weight="600">Mail</text>
+<text x="218" y="256" fill="#A3A9B4" font-size="11.5" text-anchor="start">sam@example.com</text>
+<rect x="180" y="281" width="28" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="194" y="300" fill="#D89AC6" font-size="13" text-anchor="middle" font-weight="600">T</text>
+<text x="218" y="292" fill="#F2F4F7" font-size="12.5" text-anchor="start" font-weight="600">Train tickets</text>
+<text x="218" y="308" fill="#A3A9B4" font-size="11.5" text-anchor="start">samw</text>
+<text x="440" y="88" fill="#F2F4F7" font-size="18" text-anchor="start" font-weight="600">GitHub</text>
+<rect x="672" y="68" width="58" height="28" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="701" y="87" fill="#F2F4F7" font-size="12.5" text-anchor="middle">Edit</text>
+<rect x="440" y="112" width="290" height="52" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="452" y="132" fill="#A3A9B4" font-size="11.5" text-anchor="start">Username</text>
+<text x="452" y="151" fill="#F2F4F7" font-size="13" text-anchor="start">sam@example.com</text>
+<text x="718" y="143" fill="#D89AC6" font-size="12.5" text-anchor="end">Copy</text>
+<rect x="440" y="174" width="290" height="52" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="452" y="194" fill="#A3A9B4" font-size="11.5" text-anchor="start">Password</text>
+<text x="452" y="213" fill="#F2F4F7" font-size="13" text-anchor="start">••••••••••••••</text>
+<text x="718" y="205" fill="#D89AC6" font-size="12.5" text-anchor="end">Copy</text>
+<rect x="440" y="236" width="290" height="52" rx="6" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="452" y="256" fill="#A3A9B4" font-size="11.5" text-anchor="start">Website</text>
+<text x="452" y="275" fill="#F2F4F7" font-size="13" text-anchor="start">github.com</text>
+<text x="718" y="267" fill="#D89AC6" font-size="12.5" text-anchor="end">Open</text>
+<rect x="440" y="302" width="290" height="38" rx="6" fill="#0C0B13" stroke="#E0B34E" stroke-width="1.2"/>
+<text x="452" y="326" fill="#E0B34E" font-size="12.5" text-anchor="start">Two versions of this password</text>
+<text x="718" y="326" fill="#D89AC6" font-size="12.5" text-anchor="end">Choose</text>
+<text x="440" y="366" fill="#A3A9B4" font-size="12" text-anchor="start">Changed 3 March on Laptop</text>
+<text x="440" y="384" fill="#D89AC6" font-size="12" text-anchor="start">History</text>
+</svg>

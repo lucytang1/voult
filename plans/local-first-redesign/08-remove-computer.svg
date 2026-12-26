@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" width="760" height="300" role="img" aria-label="Removing a stolen laptop creates a new vault key that it never receives" font-family="Inter, system-ui, 'Ubuntu Sans', Ubuntu, 'Segoe UI', sans-serif">
+<title>Removing a stolen laptop creates a new vault key that it never receives</title>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#D89AC6"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#A3A9B4"/></marker><marker id="d" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="#FF8F8F"/></marker></defs>
+<rect width="760" height="300" rx="12" fill="#0C0B13"/>
+<text x="240" y="30" fill="#A3A9B4" font-size="12.5" text-anchor="middle">Before</text>
+<text x="585" y="30" fill="#A3A9B4" font-size="12.5" text-anchor="middle">After you remove it</text>
+<text x="20" y="70" fill="#F2F4F7" font-size="13" text-anchor="start" font-weight="600">Your laptop</text>
+<rect x="140" y="48" width="250" height="34" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="265" y="70" fill="#A3A9B4" font-size="12.5" text-anchor="middle">vault key 1</text>
+<rect x="440" y="48" width="300" height="34" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="590" y="70" fill="#F2F4F7" font-size="12.5" text-anchor="middle">vault key 2</text>
+<text x="20" y="118" fill="#F2F4F7" font-size="13" text-anchor="start" font-weight="600">Your desktop</text>
+<rect x="140" y="96" width="250" height="34" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="265" y="118" fill="#A3A9B4" font-size="12.5" text-anchor="middle">vault key 1</text>
+<rect x="440" y="96" width="300" height="34" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="590" y="118" fill="#F2F4F7" font-size="12.5" text-anchor="middle">vault key 2</text>
+<text x="20" y="166" fill="#F2F4F7" font-size="13" text-anchor="start" font-weight="600">Recovery file</text>
+<rect x="140" y="144" width="250" height="34" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="265" y="166" fill="#A3A9B4" font-size="12.5" text-anchor="middle">vault key 1</text>
+<rect x="440" y="144" width="300" height="34" rx="8" fill="#3F072C" stroke="#7C2A63" stroke-width="1.2"/>
+<text x="590" y="166" fill="#F2F4F7" font-size="12.5" text-anchor="middle">vault key 2</text>
+<text x="20" y="214" fill="#FF8F8F" font-size="13" text-anchor="start" font-weight="600">Stolen laptop</text>
+<rect x="140" y="192" width="250" height="34" rx="8" fill="#1F1B24" stroke="#4A4454" stroke-width="1.2"/>
+<text x="265" y="214" fill="#A3A9B4" font-size="12.5" text-anchor="middle">vault key 1</text>
+<rect x="440" y="192" width="300" height="34" rx="8" fill="#0C0B13" stroke="#FF8F8F" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="590" y="214" fill="#FF8F8F" font-size="12.5" text-anchor="middle">cannot read anything new</text>
+<polyline points="415,40 415,236" fill="none" stroke="#E0B34E" stroke-width="1.6" stroke-dasharray="5 4"/>
+<text x="20" y="264" fill="#F2F4F7" font-size="12.5" text-anchor="start">It may still hold what it had already copied, so Voult lists every login it could read</text>
+<text x="20" y="282" fill="#F2F4F7" font-size="12.5" text-anchor="start">and links to where you change each password.</text>
+</svg>
